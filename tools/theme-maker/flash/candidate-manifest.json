@@ -1,0 +1,6 @@
+{
+  "name": "Clockwise Canvas candidate — not released",
+  "version": "1.4.4-candidate",
+  "new_install_prompt_erase": true,
+  "builds": [{"chipFamily": "ESP32", "parts": [{"path": "assets/clockwise-esp32-1.4.4-candidate.bin", "offset": 0}]}]
+}

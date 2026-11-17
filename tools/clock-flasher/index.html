@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Clockwise 固件安装</title><link rel="stylesheet" href="style.css"></head>
+<body><main><p class="eyebrow">CLOCKWISE / ESP32</p><h1>把时钟点亮。</h1><p class="intro">用电脑和数据线，为兼容的 ESP32 安装 Canvas 时钟固件。</p>
+<section class="notice"><strong>测试版 · 仅供新设备验证</strong><p>源代码仓库不包含固件二进制文件，需先按项目说明自行构建并安装候选镜像。</p><p>固件已编译，但完整 USB 首次烧录、Wi-Fi 配置和屏幕显示尚未在新设备上验证。OTA 更新功能也未完成端到端验证，当前 OTA 的 HTTPS 连接未验证服务器证书，不适合用于公网远程升级。请只在可以恢复的独立测试设备上使用。</p></section>
+<section><h2><span>01</span> 选择开发板</h2><label for="board">开发板型号</label><select id="board" required><option value="">请选择与你手中设备完全一致的型号</option><option value="esp32">ESP32-WROOM-32 · 4 MB 开发板</option><option value="waveshare-s3">微雪 ESP32-S3-RGB-Matrix · N32R16V</option></select><p id="board-info" class="hint" role="status">选择开发板后查看对应固件信息。不同型号不能混刷。</p><ol><li>确认屏幕与板子的 HUB75 引脚和供电方式匹配；S3 板不可套用旧 ESP32 的接线。</li><li>使用电脑上的 Chrome 或 Edge、支持数据传输的 USB 线，以及 2.4 GHz Wi-Fi。</li><li>首次安装会覆盖芯片上的固件及部分数据。现有时钟请先备份原固件和设置并确认可以恢复；没有可靠备份时不要继续。</li></ol></section>
+<section><h2><span>02</span> 连接并安装</h2><p><strong>合并镜像会覆盖现有固件及设置区域，Wi-Fi 和配置可能丢失；即使不选择整片擦除也不能保证保留。</strong>请先备份并确认可恢复，不要用正在使用的时钟测试。</p>
+<div class="confirm"><label><input id="test-device" type="checkbox"> 我使用的是独立测试设备，接受候选固件尚未实机验证。</label><label><input id="erase-risk" type="checkbox"> 我理解刷写可能覆盖现有固件、Wi-Fi 和设置。</label><label><input id="recovery" type="checkbox"> 我已确认这块开发板和恢复方法。</label></div>
+<button id="enable-installer" type="button" disabled>启用安装工具</button><div id="installer"></div><p id="flash-state" class="hint" role="status">勾选以上三项后，可手动启用安装工具；页面不会自动连接设备。</p></section>
+<section><h2><span>03</span> 接线和主题</h2><p>先对照指南核对屏幕输入方向、电源极性和固件引脚。官方 Canvas 与本候选定制版本不同；网页上的主题需要兼容的主题服务。</p></section>
+<footer>候选固件：Canvas 1.4.4 · 两款开发板均未完成实体测试</footer></main><script type="module" src="app.js"></script></body></html>

@@ -1,0 +1,139 @@
+--- a/firmware/platformio.ini
++++ b/firmware/platformio.ini
+@@ -47,4 +47,18 @@
+ 
++; EXPERIMENTAL ONLY: module/board memory and actual pinout must be verified.
++[env:s3-prototype]
++extends = env:esp32dev
++board = esp32-s3-devkitc-1
++board_build.arduino.memory_type = opi_opi
++board_upload.flash_size = 32MB
++board_build.flash_size = 32MB
++board_upload.maximum_size = 33554432
++build_flags =
++  ${env:esp32dev.build_flags}
++  -DBOARD_HAS_PSRAM
++  -DARDUINO_USB_CDC_ON_BOOT=1
++  -DCW_S3_PROTOTYPE
++
+ ; Over-the-air flashing for development: the clock runs ArduinoOTA under the
+ ; hostname "clockwise" once Wi-Fi is up, so plain `pio run -t upload` reaches
+ ; it over the LAN (adjust upload_port to the clock's IP or clockwise.local).
+--- a/firmware/src/main.cpp
++++ b/firmware/src/main.cpp
+@@ -42,6 +42,23 @@
+ {
+   HUB75_I2S_CFG mxconfig(64, 64, 1);
+ 
++#ifdef CW_S3_PROTOTYPE
++  // Waveshare ESP32-S3-RGB-Matrix official board mapping; not generic S3.
++  mxconfig.gpio.r1 = 4;  mxconfig.gpio.g1 = 5;  mxconfig.gpio.b1 = 6;
++  mxconfig.gpio.r2 = 7;  mxconfig.gpio.g2 = 15; mxconfig.gpio.b2 = 16;
++  mxconfig.gpio.a = 18;  mxconfig.gpio.b = 8; mxconfig.gpio.c = 3;
++  mxconfig.gpio.d = 42;  mxconfig.gpio.e = 9;
++  mxconfig.gpio.lat = 40; mxconfig.gpio.oe = 2; mxconfig.gpio.clk = 41;
++  // Swaps preserve the existing sequential semantics but use this map.
++  if (swapBlueGreen) {
++    int t = mxconfig.gpio.b1; mxconfig.gpio.b1 = mxconfig.gpio.g1; mxconfig.gpio.g1 = t;
++    t = mxconfig.gpio.b2; mxconfig.gpio.b2 = mxconfig.gpio.g2; mxconfig.gpio.g2 = t;
++  }
++  if (swapBlueRed) {
++    int t = mxconfig.gpio.b1; mxconfig.gpio.b1 = mxconfig.gpio.r1; mxconfig.gpio.r1 = t;
++    t = mxconfig.gpio.b2; mxconfig.gpio.b2 = mxconfig.gpio.r2; mxconfig.gpio.r2 = t;
++  }
++#else
+   if (swapBlueGreen)
+   {
+     // Swap Blue and Green pins because the panel is RBG instead of RGB.
+@@ -61,6 +78,7 @@
+   }
+ 
+   mxconfig.gpio.e = E_pin;
++#endif
+   mxconfig.clkphase = false;
+ 
+   if (isValidDriver(driver)) {
+@@ -85,10 +103,17 @@
+ void refreshAutoBrightness()
+ {
+   ClockwiseParams* params = ClockwiseParams::getInstance();
++#ifdef CW_S3_PROTOTYPE
++  // LDR GPIO35 conflicts with WROOM-2 octal memory; disable until mapped.
++  autoBrightEnabled = false;
++#else
+   autoBrightEnabled = params->autoBrightMax > params->autoBrightMin;
++#endif
+   currentBrightSlot = 255; // Force the next sensor sample to apply its result.
+   autoBrightMillis = millis() - 3001U;
++#ifndef CW_S3_PROTOTYPE
+   pinMode(params->ldrPin, INPUT);
++#endif
+   if (!autoBrightEnabled)
+     dma_display->setBrightness8(params->displayBright);
+ }
+@@ -149,13 +174,16 @@
+ void setup()
+ {
+   Serial.begin(115200);
++#ifndef CW_S3_PROTOTYPE
+   pinMode(ESP32_LED_BUILTIN, OUTPUT);
+-
+   StatusController::getInstance()->blink_led(5, 100);
++#endif
+ 
+   ClockwiseParams::getInstance()->load();
+ 
++#ifndef CW_S3_PROTOTYPE
+   pinMode(ClockwiseParams::getInstance()->ldrPin, INPUT);
++#endif
+ 
+   uint8_t driver = ClockwiseParams::getInstance()->driver;
+   uint32_t i2cSpeed = ClockwiseParams::getInstance()->i2cSpeed;
+--- a/firmware/lib/cw-commons/StatusController.h
++++ b/firmware/lib/cw-commons/StatusController.h
+@@ -174,6 +174,9 @@
+ 
+ 	void blink_led(int d, int times)
+ 	{
++#ifdef CW_S3_PROTOTYPE
++        (void)d; (void)times; return;
++#else
+ 		for (int j = 0; j < times; j++)
+ 		{
+ 			digitalWrite(ESP32_LED_BUILTIN, HIGH);
+@@ -181,6 +184,7 @@
+ 			digitalWrite(ESP32_LED_BUILTIN, LOW);
+ 			delay(d);
+ 		}
++#endif
+ 	}
+ 
+ 	void forceRestart()
+--- a/firmware/lib/cw-commons/CWMcp.h
++++ b/firmware/lib/cw-commons/CWMcp.h
+@@ -138,7 +138,11 @@
+ 
+   int readLightSensor() override
+   {
++#ifdef CW_S3_PROTOTYPE
++    return -1; // Unsupported: no safe light-sensor pin is configured.
++#else
+     return analogRead(ClockwiseParams::getInstance()->ldrPin);
++#endif
+   }
+ 
+   void requestRestart() override
+--- a/firmware/lib/cw-commons/CWWebServer.h
++++ b/firmware/lib/cw-commons/CWWebServer.h
+@@ -166,7 +166,11 @@
+     ClockwiseParams::getInstance()->load();
+ 
+     client.println("HTTP/1.0 204 No Content");
++#ifdef CW_S3_PROTOTYPE
++    client.printf(HEADER_TEMPLATE_D, key, -1); // Unsupported on this board.
++#else
+     client.printf(HEADER_TEMPLATE_D, key, analogRead(pin));
++#endif
+     
+     client.println();
+   }

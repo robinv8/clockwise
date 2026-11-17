@@ -1,0 +1,164 @@
+diff --git a/Clockface.cpp b/Clockface.cpp
+index 97c7dfe..c3df098 100644
+--- a/Clockface.cpp
++++ b/Clockface.cpp
+@@ -59,6 +59,10 @@ void Clockface::setFont(const char *fontName)
+   {
+     Locator::getDisplay()->setFont(&hour8pt7b);
+   }
++  else if (strcmp(fontName, "big-fixed") == 0)
++  {
++    Locator::getDisplay()->setFont(&hour8pt7bFixed);
++  }
+   else if (strcmp(fontName, "medium") == 0)
+   {
+     Locator::getDisplay()->setFont(&minute7pt7b);
+@@ -69,7 +73,7 @@ void Clockface::setFont(const char *fontName)
+   }
+ }
+ 
+-void Clockface::renderText(String text, JsonVariantConst value)
++void Clockface::clearText(String text, JsonVariantConst value)
+ {
+   int16_t x1, y1;
+   uint16_t w, h;
+@@ -85,6 +89,11 @@ void Clockface::renderText(String text, JsonVariantConst value)
+       w,
+       h,
+       value["bgColor"].as<const uint16_t>());
++}
++
++void Clockface::renderText(String text, JsonVariantConst value)
++{
++  clearText(text, value);
+ 
+   Locator::getDisplay()->setTextColor(value["fgColor"].as<const uint16_t>());
+   Locator::getDisplay()->setCursor(value["x"].as<const uint16_t>(), value["y"].as<const uint16_t>());
+@@ -93,21 +102,40 @@ void Clockface::renderText(String text, JsonVariantConst value)
+ 
+ void Clockface::refreshDateTime()
+ {
+-
+   JsonArrayConst elements = doc["setup"].as<JsonArrayConst>();
++  std::vector<String> current;
+   for (JsonVariantConst value : elements)
+   {
+     const char *type = value["type"].as<const char *>();
+-
+-    if (strcmp(type, "datetime") == 0)
++    if (type && strcmp(type, "datetime") == 0)
+     {
+-      renderText(_dateTime->getFormattedTime(value["content"].as<const char *>()), value);
++      current.push_back(_dateTime->getFormattedTime(value["content"].as<const char *>()));
+     }
+   }
++  if (!dateTimeRefresh.changed(current)) return;
++
++  // Clear all old text before redrawing, so shrinking strings do not leave
++  // pixels behind. Then redraw every datetime element, in original order,
++  // because themes can intentionally overlap them.
++  size_t i = 0;
++  for (JsonVariantConst value : elements) {
++    const char *type = value["type"].as<const char *>();
++    if (type && strcmp(type, "datetime") == 0) {
++      if (i < dateTimeRefresh.last().size()) clearText(dateTimeRefresh.last()[i], value);
++      ++i;
++    }
++  }
++  i = 0;
++  for (JsonVariantConst value : elements) {
++    const char *type = value["type"].as<const char *>();
++    if (type && strcmp(type, "datetime") == 0) renderText(current[i++], value);
++  }
++  dateTimeRefresh.commit(current);
+ }
+ 
+ void Clockface::clockfaceSetup()
+ {
++  dateTimeRefresh.reset();
+ 
+   // Clear screen
+   Locator::getDisplay()->fillRect(0, 0, 64, 64, doc["bgColor"].as<const uint16_t>());
+diff --git a/Clockface.h b/Clockface.h
+index 3c1bd37..180f81a 100644
+--- a/Clockface.h
++++ b/Clockface.h
+@@ -15,10 +15,12 @@
+ #include "picopixel.h"
+ #include "fonts/atari.h"
+ #include "fonts/hour8pt7b.h"
++#include "fonts/hour8pt7bFixed.h"
+ #include "fonts/minute7pt7b.h"
+ #include "PNGRender.h"
+ #include "CustomSprite.h"
+ #include "CWHttpClient.h"
++#include "DateTimeRefresh.h"
+ 
+ #define CLOCKFACE_NAME "cw-cf-0x07"
+ 
+@@ -46,6 +48,7 @@ private:
+   void clockfaceLoop();
+   void renderElements(JsonArrayConst elements);
+   void renderText(String text, JsonVariantConst value);
++  void clearText(String text, JsonVariantConst value);
+   void createSprites();
+   void refreshDateTime();
+   void drawSplashScreen(uint16_t color, const char *msg);
+@@ -53,6 +56,7 @@ private:
+   void handleSpriteMovement(std::shared_ptr<CustomSprite> &sprite);
+ 
+   std::vector<std::shared_ptr<CustomSprite>> sprites;
++  DateTimeRefresh<String> dateTimeRefresh;
+ 
+ public:
+   Clockface(Adafruit_GFX *display);
+diff --git a/fonts/hour8pt7bFixed.h b/fonts/hour8pt7bFixed.h
+new file mode 100644
+index 0000000..76633dd
+--- /dev/null
++++ b/fonts/hour8pt7bFixed.h
+@@ -0,0 +1,18 @@
++#pragma once
++// Fixed-width clock digits using hour8pt7b bitmap. Include hour8pt7b.h first.
++const GFXglyph hour8pt7bFixedGlyphs[] PROGMEM = {
++  {150, 10, 14, 11, 0, -13},
++  {168, 6, 14, 11, 4, -13},
++  {179, 10, 14, 11, 0, -13},
++  {197, 10, 14, 11, 0, -13},
++  {215, 10, 14, 11, 0, -13},
++  {233, 10, 14, 11, 0, -13},
++  {251, 10, 14, 11, 0, -13},
++  {269, 10, 14, 11, 0, -13},
++  {287, 10, 14, 11, 0, -13},
++  {305, 10, 14, 11, 0, -13},
++  {323, 2, 9, 5, 1, -10},
++};
++const GFXfont hour8pt7bFixed PROGMEM = {
++  (uint8_t *)hour8pt7bBitmaps, (GFXglyph *)hour8pt7bFixedGlyphs, 0x30, 0x3a, 15
++};
+diff --git a/DateTimeRefresh.h b/DateTimeRefresh.h
+new file mode 100644
+index 0000000..3f80615
+--- /dev/null
++++ b/DateTimeRefresh.h
+@@ -0,0 +1,20 @@
++#pragma once
++#include <vector>
++
++// Datetime elements may overlap (e.g. a fixed "88:88" erase layer followed
++// by the real clock). They must be redrawn together in their original order.
++template <typename Text> class DateTimeRefresh {
++public:
++  bool changed(const std::vector<Text>& current) const {
++    return !initialized || current != previous;
++  }
++  void commit(const std::vector<Text>& current) {
++    previous = current;
++    initialized = true;
++  }
++  void reset() { previous.clear(); initialized = false; }
++  const std::vector<Text>& last() const { return previous; }
++private:
++  bool initialized = false;
++  std::vector<Text> previous;
++};

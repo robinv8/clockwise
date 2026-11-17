@@ -1,0 +1,11 @@
+{
+  "name": "Clockwise - Waveshare ESP32-S3-RGB-Matrix (未实测候选)",
+  "version": "1.4.4-s3-candidate",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [{"path": "assets/waveshare-s3-candidate.bin", "offset": 0}]
+    }
+  ]
+}
