@@ -174,6 +174,9 @@ struct StatusController
 
 	void blink_led(int d, int times)
 	{
+#ifdef CW_S3_PROTOTYPE
+        (void)d; (void)times; return;
+#else
 		for (int j = 0; j < times; j++)
 		{
 			digitalWrite(ESP32_LED_BUILTIN, HIGH);
@@ -181,6 +184,7 @@ struct StatusController
 			digitalWrite(ESP32_LED_BUILTIN, LOW);
 			delay(d);
 		}
+#endif
 	}
 
 	void forceRestart()

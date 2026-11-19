@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>迷你时光 · AI 陪伴</title>
+<style>
+body{max-width:34rem;margin:10vh auto;padding:0 1rem;font:1rem system-ui;color:#20352d;background:#eff7f2}
+main{padding:1.6rem;background:white;border-radius:1rem}h1{margin-top:0}
+label{display:block;margin-bottom:.5rem}input,button{font:inherit;padding:.6rem;border:1px solid #285545;border-radius:.5rem}
+button{background:#285545;color:white;cursor:pointer}button:disabled{opacity:.45;cursor:default}p{line-height:1.55}
+</style>
+<main>
+<h1>迷你时光 · AI 陪伴</h1>
+<form id="config" hidden>
+  <label for="key">百炼 API Key</label>
+  <input id="key" type="password" required autocomplete="off">
+  <button>连接模型</button>
+  <p>默认使用北京地域。请填北京地域的 Key。</p>
+  <details id="advanced">
+    <summary>使用业务空间专属域名</summary>
+  <label for="host">业务空间 API Host（选填）</label>
+  <input id="host" type="text" placeholder="业务空间.cn-beijing.maas.aliyuncs.com" autocomplete="off">
+  </details>
+</form>
+<form id="deepseek-config" hidden>
+  <label for="deepseek-key">DeepSeek API Key</label>
+  <input id="deepseek-key" type="password" required autocomplete="off">
+  <button>保存 DeepSeek Key</button>
+</form>
+<button id="deepseek-change" hidden>更换 DeepSeek Key</button>
+<button id="listen" hidden>重新连接时钟</button><button id="change" hidden>更换百炼 Key</button>
+<p id="status" role="status">正在读取服务状态…</p>
+<p id="result" style="white-space:pre-wrap"></p>
+<p id="last-error" hidden></p>
+<form id="chat" hidden>
+  <label for="message">试一句</label>
+  <input id="message" required maxlength="180" placeholder="讲个小恐龙的故事">
+  <button>发送</button>
+  <p id="answer" role="status"></p>
+</form>
+</main>
+<script>
+const form = document.querySelector("#config"), key = document.querySelector("#key");
+const host = document.querySelector("#host");
+const listen = document.querySelector("#listen"), status = document.querySelector("#status");
+const change = document.querySelector("#change");
+const deepseekForm = document.querySelector("#deepseek-config");
+const deepseekKey = document.querySelector("#deepseek-key");
+const deepseekChange = document.querySelector("#deepseek-change");
+let editingDeepSeek = false;
+deepseekChange.onclick = () => {
+  editingDeepSeek = true;
+  deepseekForm.hidden = false;
+  deepseekChange.hidden = true;
+  deepseekKey.focus();
+};
+let editing = false;
+let hostPrefilled = false;
+let pollTimer;
+const chat = document.querySelector("#chat");
+const message = document.querySelector("#message");
+const answer = document.querySelector("#answer");
+chat.onsubmit = async event => {
+  event.preventDefault();
+  const button = chat.querySelector("button");
+  button.disabled = true;
+  answer.textContent = "正在想…";
+  try { answer.textContent = (await api("/chat", {message:message.value})).reply; }
+  catch (error) { answer.textContent = error.message; }
+  finally { button.disabled = false; }
+};
+change.onclick = () => { editing = true; form.hidden = false; change.hidden = true; key.focus(); };
+const show = message => { status.textContent = message; };
+async function api(path, data) {
+  const response = await fetch(path, data === undefined ? {cache:"no-store"} : {
+    method:"POST", headers:{"Content-Type":"application/json","X-Clockwise-Voice":"1"},
+    body:JSON.stringify(data)
+  });
+  const body = await response.json();
+  if (!response.ok) throw Error(body.error || "请求失败。");
+  return body;
+}
+async function refresh() {
+  const current = await api("/status");
+  const wakeMode = current.mode === "wake";
+  form.hidden = wakeMode || (current.bailianConfigured && !editing);
+  deepseekForm.hidden = wakeMode || (current.deepseekConfigured && !editingDeepSeek);
+  deepseekChange.hidden = wakeMode || !current.deepseekConfigured || editingDeepSeek;
+  if (!wakeMode && !hostPrefilled) {
+    host.value = current.qwenHost || "";
+    document.querySelector("#advanced").open = !!host.value;
+    hostPrefilled = true;
+  }
+  chat.hidden = !current.deepseekConfigured;
+  change.hidden = wakeMode || !current.bailianConfigured || editing;
+  listen.hidden = wakeMode || !current.configured || current.busy;
+  listen.disabled = listen.hidden;
+  document.querySelector("#result").textContent = current.lastResult || "";
+  const lastError = document.querySelector("#last-error");
+  lastError.hidden = !current.lastError || current.lastError === current.message;
+  lastError.textContent = current.lastError ? "上次失败：" + current.lastError : "";
+  show(current.message);
+  return current.busy;
+}
+function poll() {
+  clearTimeout(pollTimer);
+  const schedule = delay => {
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(poll, delay);
+  };
+  refresh().then(busy => schedule(busy ? 650 : 1500)).catch(() => {
+    show("暂时连不上语音服务，正在重试…");
+    schedule(2000);
+  });
+}
+form.onsubmit = async event => {
+  event.preventDefault();
+  try { await api("/qwen-key", {host:host.value, key:key.value}); key.value = ""; editing = false; poll(); }
+  catch (error) { show(error.message); }
+};
+deepseekForm.onsubmit = async event => {
+  event.preventDefault();
+  const button = deepseekForm.querySelector("button");
+  button.disabled = true;
+  try {
+    await api("/key", {key:deepseekKey.value});
+    deepseekKey.value = "";
+    editingDeepSeek = false;
+    poll();
+  } catch (error) { show(error.message); }
+  finally { button.disabled = false; }
+};
+listen.onclick = async () => {
+  listen.disabled = true;
+  try { await api("/listen", {}); poll(); }
+  catch (error) { show(error.message); listen.disabled = false; }
+};
+poll();
+</script>

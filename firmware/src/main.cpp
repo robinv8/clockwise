@@ -10,6 +10,8 @@
 #include <CWPreferences.h>
 #include <CWWebServer.h>
 #include <CWMcp.h>
+#include <CWAlarmAudio.h>
+#include <CWCloudVoice.h>
 #include <StatusController.h>
 
 #define MIN_BRIGHT_DISPLAY_ON 4
@@ -42,6 +44,23 @@ void displaySetup(bool swapBlueGreen, bool swapBlueRed, uint8_t displayBright, u
 {
   HUB75_I2S_CFG mxconfig(64, 64, 1);
 
+#ifdef CW_S3_PROTOTYPE
+  // Waveshare ESP32-S3-RGB-Matrix official board mapping; not generic S3.
+  mxconfig.gpio.r1 = 4;  mxconfig.gpio.g1 = 5;  mxconfig.gpio.b1 = 6;
+  mxconfig.gpio.r2 = 7;  mxconfig.gpio.g2 = 15; mxconfig.gpio.b2 = 16;
+  mxconfig.gpio.a = 18;  mxconfig.gpio.b = 8; mxconfig.gpio.c = 3;
+  mxconfig.gpio.d = 42;  mxconfig.gpio.e = 9;
+  mxconfig.gpio.lat = 40; mxconfig.gpio.oe = 2; mxconfig.gpio.clk = 41;
+  // Swaps preserve the existing sequential semantics but use this map.
+  if (swapBlueGreen) {
+    int t = mxconfig.gpio.b1; mxconfig.gpio.b1 = mxconfig.gpio.g1; mxconfig.gpio.g1 = t;
+    t = mxconfig.gpio.b2; mxconfig.gpio.b2 = mxconfig.gpio.g2; mxconfig.gpio.g2 = t;
+  }
+  if (swapBlueRed) {
+    int t = mxconfig.gpio.b1; mxconfig.gpio.b1 = mxconfig.gpio.r1; mxconfig.gpio.r1 = t;
+    t = mxconfig.gpio.b2; mxconfig.gpio.b2 = mxconfig.gpio.r2; mxconfig.gpio.r2 = t;
+  }
+#else
   if (swapBlueGreen)
   {
     // Swap Blue and Green pins because the panel is RBG instead of RGB.
@@ -61,6 +80,7 @@ void displaySetup(bool swapBlueGreen, bool swapBlueRed, uint8_t displayBright, u
   }
 
   mxconfig.gpio.e = E_pin;
+#endif
   mxconfig.clkphase = false;
 
   if (isValidDriver(driver)) {
@@ -85,10 +105,17 @@ void displaySetup(bool swapBlueGreen, bool swapBlueRed, uint8_t displayBright, u
 void refreshAutoBrightness()
 {
   ClockwiseParams* params = ClockwiseParams::getInstance();
+#ifdef CW_S3_PROTOTYPE
+  // LDR GPIO35 conflicts with WROOM-2 octal memory; disable until mapped.
+  autoBrightEnabled = false;
+#else
   autoBrightEnabled = params->autoBrightMax > params->autoBrightMin;
+#endif
   currentBrightSlot = 255; // Force the next sensor sample to apply its result.
   autoBrightMillis = millis() - 3001U;
+#ifndef CW_S3_PROTOTYPE
   pinMode(params->ldrPin, INPUT);
+#endif
   if (!autoBrightEnabled)
     dma_display->setBrightness8(params->displayBright);
 }
@@ -149,13 +176,16 @@ void setupArduinoOta()
 void setup()
 {
   Serial.begin(115200);
+#ifndef CW_S3_PROTOTYPE
   pinMode(ESP32_LED_BUILTIN, OUTPUT);
-
   StatusController::getInstance()->blink_led(5, 100);
+#endif
 
   ClockwiseParams::getInstance()->load();
 
+#ifndef CW_S3_PROTOTYPE
   pinMode(ClockwiseParams::getInstance()->ldrPin, INPUT);
+#endif
 
   uint8_t driver = ClockwiseParams::getInstance()->driver;
   uint32_t i2cSpeed = ClockwiseParams::getInstance()->i2cSpeed;
@@ -163,6 +193,22 @@ void setup()
   
   displaySetup(ClockwiseParams::getInstance()->swapBlueGreen, ClockwiseParams::getInstance()->swapBlueRed, ClockwiseParams::getInstance()->displayBright, ClockwiseParams::getInstance()->displayRotation, driver, i2cSpeed, E_pin);
   clockface = new Clockface(dma_display);
+
+  CWAlarm::Output alarmOutput = nullptr;
+#ifdef CW_S3_PROTOTYPE
+  if (WaveShareAlarmAudio::begin())
+    alarmOutput = WaveShareAlarmAudio::setPlaying;
+  else
+    Serial.println("[Alarm] Speaker initialization failed");
+#endif
+  CWAlarm::instance().begin(alarmOutput);
+#ifdef CW_S3_PROTOTYPE
+#ifdef CW_CLOUD_VOICE
+  CWCloudVoice::begin();
+#else
+  CWVoice::begin();
+#endif
+#endif
 
   // MCP server runtime hooks: local time and immediate brightness apply.
   mcpSetTimeProvider([]() -> String { return cwDateTime.getFormattedTime(); });
@@ -201,6 +247,29 @@ void loop()
 {
   cwDateTime.update();
 
+  if (CWAlarm::instance().available())
+  {
+    static uint8_t weekday = 0;
+    static uint16_t minute = 0;
+    static uint32_t date = 0;
+    static uint32_t lastSample = 0;
+    const uint32_t now = millis();
+    if (now - lastSample >= 250)
+    {
+      lastSample = now;
+      date = cwDateTime.getAlarmTime(weekday, minute);
+    }
+    CWAlarm::instance().tick(now, date, weekday, minute);
+#ifdef CW_S3_PROTOTYPE
+#ifdef CW_CLOUD_VOICE
+    CWCloudVoice::update(cwDateTime, now);
+#else
+    CWVoice::update(now);
+#endif
+    WaveShareAlarmAudio::update();
+#endif
+  }
+
   if (wifi.update()) // also services Improv Serial on every pass
   {
     onNetworkReady();
@@ -208,6 +277,9 @@ void loop()
 
   if (wifi.isConnected())
   {
+#ifdef CW_CLOUD_VOICE
+    CWCloudVoice::connect();
+#endif
     ClockwiseWebServer::getInstance()->handleHttpRequest();
     ArduinoOTA.handle();
     ezt::events();

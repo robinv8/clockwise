@@ -6,6 +6,8 @@
 #include "SettingsWebPage.h"
 #include "CWMcp.h"
 #include "HttpRequestReader.h"
+#include "CWAlarmWeb.h"
+#include "CWVoiceAudio.h"
 
 #ifndef CLOCKFACE_NAME
   #define CLOCKFACE_NAME "UNKNOWN"
@@ -62,7 +64,8 @@ struct ClockwiseWebServer
     }
 
     session.poll(now, [this](WiFiClient& client, const HttpRequestReader& request) {
-      String httpBuffer(request.request().c_str());
+      // Keep binary PCM in std::string; only decode the request headers as text.
+      String httpBuffer(request.request().substr(0, request.headerEnd()).c_str());
       const int method_pos = httpBuffer.indexOf(' ');
       const int path_pos = httpBuffer.indexOf(' ', method_pos + 1);
       if (method_pos <= 0 || path_pos <= method_pos)
@@ -80,11 +83,34 @@ struct ClockwiseWebServer
         value = path.substring(path.indexOf('=') + 1);
         path = path.substring(0, path.indexOf('?'));
       }
-      String body = httpBuffer.substring(request.headerEnd());
-      String headers = httpBuffer.substring(0, request.headerEnd());
+      String headers = httpBuffer;
       headers.toLowerCase();
-      const bool keepAlive = method == "POST" && path == "/mcp" &&
-          headers.indexOf("\r\nconnection: keep-alive\r\n") >= 0;
+      const bool persistent = headers.indexOf("\r\nconnection: keep-alive\r\n") >= 0;
+#if defined(CW_S3_PROTOTYPE) && !defined(CW_CLOUD_VOICE)
+      if (path.startsWith("/api/voice/"))
+      {
+        CWVoice::handle(client, method, path, value, headers,
+            request.request().data() + request.headerEnd(), request.contentLength(), persistent);
+        return persistent;
+      }
+#endif
+      String body(request.request().c_str() + request.headerEnd());
+      const bool keepAlive = method == "POST" && path == "/mcp" && persistent;
+      if (method == "GET" && path == "/api/alarms")
+      {
+        alarmHttpGet(client, persistent);
+        return persistent;
+      }
+      if (method == "POST" && path == "/api/alarms")
+      {
+        // Same-origin UI. Cross-origin forms cannot supply the custom header.
+        if (request.request().find('\0') != std::string::npos ||
+            headers.indexOf("\r\nx-clockwise-alarm: 1\r\n") < 0)
+          alarmHttpStatus(client, "403 Forbidden", persistent);
+        else
+          alarmHttpSave(client, body, persistent);
+        return persistent;
+      }
       processRequest(client, method, path, key, value, body, keepAlive);
       // Both MCP and the settings page schedule restart after the response.
       if (mcpTakeRestartRequest())
@@ -100,6 +126,9 @@ struct ClockwiseWebServer
       client.println("Content-Type: text/html");
       client.println();
       client.println(SETTINGS_PAGE);
+    } else if (method == "GET" && path == "/alarms") {
+      client.print("HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n");
+      client.print(ALARM_PAGE);
     } else if (method == "GET" && path == "/get") {
       getCurrentSettings(client);
     } else if (method == "GET" && path == "/read") {
@@ -166,7 +195,11 @@ struct ClockwiseWebServer
     ClockwiseParams::getInstance()->load();
 
     client.println("HTTP/1.0 204 No Content");
+#ifdef CW_S3_PROTOTYPE
+    client.printf(HEADER_TEMPLATE_D, key, -1); // Unsupported on this board.
+#else
     client.printf(HEADER_TEMPLATE_D, key, analogRead(pin));
+#endif
     
     client.println();
   }

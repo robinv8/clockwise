@@ -92,6 +92,17 @@ void CWDateTime::update()
   Serial.println("[Time] Saved resolved POSIX to NVS cache.");
 }
 
+uint32_t CWDateTime::getAlarmTime(uint8_t& weekday, uint16_t& minute)
+{
+  if (timezoneLookupPending || ezt::timeStatus() == timeNotSet)
+    return 0;
+  tmElements_t local;
+  ezt::breakTime(myTZ.now(), local);
+  weekday = local.Wday;
+  minute = local.Hour * 60 + local.Minute;
+  return (1970UL + local.Year) * 10000 + local.Month * 100 + local.Day;
+}
+
 String CWDateTime::getFormattedTime()
 {
   return myTZ.dateTime();

@@ -138,7 +138,11 @@ public:
 
   int readLightSensor() override
   {
+#ifdef CW_S3_PROTOTYPE
+    return -1; // Unsupported: no safe light-sensor pin is configured.
+#else
     return analogRead(ClockwiseParams::getInstance()->ldrPin);
+#endif
   }
 
   void requestRestart() override
