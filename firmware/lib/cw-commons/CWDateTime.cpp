@@ -142,6 +142,11 @@ int CWDateTime::getSecond()
   return myTZ.dateTime("s").toInt();
 }
 
+uint32_t CWDateTime::getLocalSeconds()
+{
+  return myTZ.now() % 86400UL;
+}
+
 int CWDateTime::getDay() 
 {
   return myTZ.dateTime("d").toInt();

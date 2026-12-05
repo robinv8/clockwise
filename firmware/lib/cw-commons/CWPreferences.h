@@ -15,6 +15,11 @@ struct ClockwiseParams
     const char* const PREF_SWAP_BLUE_RED = "swapBlueRed";
     const char* const PREF_USE_24H_FORMAT = "use24hFormat";
     const char* const PREF_DISPLAY_BRIGHT = "displayBright";
+#ifdef CW_FACTORY_WAKE
+    const char* const PREF_SPEAKER_VOLUME = "speakerVolume";
+    static constexpr uint8_t defaultSpeakerVolume = 90;
+    uint8_t speakerVolume = defaultSpeakerVolume;
+#endif
     const char* const PREF_DISPLAY_ABC_MIN = "autoBrightMin";
     const char* const PREF_DISPLAY_ABC_MAX = "autoBrightMax";
     const char* const PREF_LDR_PIN = "ldrPin";
@@ -64,6 +69,33 @@ struct ClockwiseParams
     }
 
    
+    bool saveDisplayBrightness(uint8_t level)
+    {
+        if (preferences.putUInt(PREF_DISPLAY_BRIGHT, level) != sizeof(uint32_t))
+            return false;
+        displayBright = level;
+        return true;
+    }
+
+    bool saveCanvasFile(const char* theme)
+    {
+        const String next(theme);
+        if (!next.length() || preferences.putString(PREF_CANVAS_FILE, next) != next.length())
+            return false;
+        canvasFile = next;
+        return true;
+    }
+
+#ifdef CW_FACTORY_WAKE
+    bool saveSpeakerVolume(uint8_t level)
+    {
+        if (preferences.putUInt(PREF_SPEAKER_VOLUME, level) != sizeof(uint32_t))
+            return false;
+        speakerVolume = level;
+        return true;
+    }
+#endif
+
     void save()
     {
         preferences.putBool(PREF_SWAP_BLUE_GREEN, swapBlueGreen);
@@ -94,6 +126,10 @@ struct ClockwiseParams
         swapBlueRed = preferences.getBool(PREF_SWAP_BLUE_RED, false);
         use24hFormat = preferences.getBool(PREF_USE_24H_FORMAT, true);
         displayBright = preferences.getUInt(PREF_DISPLAY_BRIGHT, 32);
+#ifdef CW_FACTORY_WAKE
+        const auto savedVolume = preferences.getUInt(PREF_SPEAKER_VOLUME, defaultSpeakerVolume);
+        speakerVolume = savedVolume <= 100 ? savedVolume : defaultSpeakerVolume;
+#endif
         autoBrightMin = preferences.getUInt(PREF_DISPLAY_ABC_MIN, 0);
         autoBrightMax = preferences.getUInt(PREF_DISPLAY_ABC_MAX, 0);
         ldrPin = preferences.getUInt(PREF_LDR_PIN, 35);        

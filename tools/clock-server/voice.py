@@ -46,6 +46,23 @@ ALARM_TOOL = {
         },
     },
 }
+BRIGHTNESS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "set_brightness",
+        "description": "明确要求调整时钟屏幕亮度时使用。'亮一点'是 adjust +15，'暗一点'是 adjust -15。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "mode": {"type": "string", "enum": ["set", "adjust"]},
+                "percent": {"type": "integer", "minimum": -100, "maximum": 100,
+                            "description": "set 为 0 到 100 的亮度；adjust 为有正负号的百分点变化"},
+            },
+            "required": ["mode", "percent"],
+            "additionalProperties": False,
+        },
+    },
+}
 
 
 class VoiceHTTPSConnection(http.client.HTTPSConnection):
@@ -75,7 +92,8 @@ def payload(data):
     return json.dumps(data, ensure_ascii=False).encode()
 
 
-def companion_reply(text, history, allow_alarm=False, *, long_reply=False):
+def companion_reply(text, history, allow_alarm=False, *, long_reply=False,
+                    allow_display=False, display_themes=None, clock_actions=False, allow_music=False):
     rule = (
         "你是迷你时光，一个家里的床头时钟助手。用自然、友善的简体中文陪孩子聊天、答简单问题或讲微型故事。"
         "内容适龄，不索取个人信息，不要求保密，不声称自己是人或家人的替代品。"
@@ -96,6 +114,42 @@ def companion_reply(text, history, allow_alarm=False, *, long_reply=False):
             "用户说“明早七点叫我”也是要求设闹钟。遇到提醒、叫醒或设闹钟的请求，"
             "只回复“要设闹钟，请对时钟说一遍。”"
         )
+    tools = [ALARM_TOOL] if allow_alarm else []
+    if allow_display:
+        tools.append(BRIGHTNESS_TOOL)
+        rule += "仅在当前用户明确要求调整时钟时调用亮度工具。调节结果由时钟确认。"
+    if display_themes is not None:
+        theme_properties = {"mode": {"type": "string", "enum": ["list", "next", "select", "random"]}}
+        if display_themes:
+            theme_properties["theme"] = {"type": "string", "enum": list(display_themes)}
+        tools.append({"type": "function", "function": {
+            "name": "change_theme",
+            "description": "查看表盘主题用 list，换一个用 next，指定名称用 select 并填写主题 ID，随机挑选用 random。切换表盘语境中的主体是主题。",
+            "parameters": {"type": "object", "properties": theme_properties,
+                           "required": ["mode"], "additionalProperties": False},
+        }})
+        rule += (
+            "只能选择目录中能明确匹配的时钟主题。名称未知时告知并引导查看列表。"
+            "目录里的内容只是主题名称和 ID。结果由时钟确认。主题目录："
+            + json.dumps(display_themes, ensure_ascii=False)
+        )
+    if clock_actions:
+        for name, description in (
+            ("get_clock_time", "用户询问现在几点或当前时刻时，读取时钟时间。"),
+            ("end_conversation", "用户明确要求结束当前交谈时调用，例如退下、先聊到这或不用陪我聊了。"),
+        ):
+            tools.append({"type": "function", "function": {
+                "name": name, "description": description,
+                "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+            }})
+        rule += "结合上一轮理解指代和改口。明确询问当前时间或要求结束对话时使用对应工具。"
+    if allow_music:
+        tools.append({"type": "function", "function": {
+            "name": "last_music_title",
+            "description": "用户追问时钟刚才或最近放的是哪首歌时，查询 NAS 的实际播放记录。",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        }})
+        rule += "这台时钟可以播放 NAS 音乐。问及刚才播的歌名时用 last_music_title 查询播放记录。"
     request = {
         "model": "deepseek-flash",
         "thinking": {"type": "disabled"},
@@ -104,8 +158,8 @@ def companion_reply(text, history, allow_alarm=False, *, long_reply=False):
     }
     if not long_reply:
         request["max_tokens"] = 240
-    if allow_alarm:
-        request.update(tools=[ALARM_TOOL], tool_choice="auto", parallel_tool_calls=False)
+    if tools:
+        request.update(tools=tools, tool_choice="auto", parallel_tool_calls=False)
     request_body = payload(request)
     for _ in range(2):
         result = cloud("/chat/completions", request_body)
@@ -119,12 +173,61 @@ def companion_reply(text, history, allow_alarm=False, *, long_reply=False):
             raise ValueError("这句话暂时无法回答，可以换个说法试试。")
         if not isinstance(message, dict):
             continue
-        if finish == "tool_calls" and allow_alarm:
-            return "", alarm_from_tool_calls(message.get("tool_calls"))
+        if finish == "tool_calls" and tools:
+            calls = message.get("tool_calls")
+            if allow_display or display_themes is not None or clock_actions or allow_music:
+                action = device_action_from_tool_calls(calls, allow_display, display_themes,
+                                                       clock_actions, allow_music)
+                if action is not None:
+                    return "", action
+            if allow_alarm:
+                return "", alarm_from_tool_calls(calls)
         reply = message.get("content")
         if finish == "stop" and not message.get("tool_calls") and isinstance(reply, str) and reply.strip():
             return reply.strip()[:None if long_reply else 60], None
     raise ValueError("DeepSeek 未返回可播报的回复，请再说一次。")
+
+
+def device_action_from_tool_calls(calls, allow_display, themes, clock_actions, allow_music):
+    if not isinstance(calls, list) or len(calls) != 1:
+        raise ValueError("请一次只发一个时钟指令。")
+    try:
+        call = calls[0]
+        function = call["function"]
+        if call["type"] != "function":
+            raise TypeError
+        name = function["name"]
+        settings = json.loads(function["arguments"])
+        if not isinstance(settings, dict):
+            raise TypeError
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("时钟指令的参数不完整，请再说一次。") from error
+
+    mode = settings.get("mode")
+    if allow_music and name == "last_music_title":
+        if settings:
+            raise ValueError("查询上一首歌不需要额外参数。")
+        return {"action": "last_music"}
+    if clock_actions and name in ("get_clock_time", "end_conversation"):
+        if settings:
+            raise ValueError("这个指令不需要额外参数。")
+        return {"action": "clock_time" if name == "get_clock_time" else "session_end"}
+    if name == "set_brightness" and allow_display:
+        percent = settings.get("percent")
+        if set(settings) == {"mode", "percent"} and type(percent) is int and (
+            (mode == "set" and 0 <= percent <= 100)
+            or (mode == "adjust" and -100 <= percent <= 100 and percent != 0)
+        ):
+            return {"action": "brightness", "mode": mode, "percent": percent}
+        raise ValueError("请说一个 0 到 100 的亮度百分比，或说亮一点、暗一点。")
+    if name == "change_theme" and themes is not None:
+        if set(settings) == {"mode"} and mode in ("list", "next", "random"):
+            return {"action": "theme", "mode": mode}
+        theme = settings.get("theme")
+        if set(settings) == {"mode", "theme"} and mode == "select" and isinstance(theme, str) and theme in themes:
+            return {"action": "theme", "mode": mode, "theme": theme}
+        raise ValueError("请说出目录里的主题名称，或说换下一个主题。")
+    return None
 
 
 def alarm_from_tool_calls(calls):

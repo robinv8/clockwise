@@ -7,7 +7,12 @@
 #include "CWMcp.h"
 #include "HttpRequestReader.h"
 #include "CWAlarmWeb.h"
+#ifdef CW_FACTORY_WAKE
+#include "CWFactoryAudio.h"
+#endif
+#if defined(CW_S3_PROTOTYPE) && !defined(CW_CLOUD_VOICE)
 #include "CWVoiceAudio.h"
+#endif
 
 #ifndef CLOCKFACE_NAME
   #define CLOCKFACE_NAME "UNKNOWN"
@@ -146,6 +151,19 @@ struct ClockwiseWebServer
       client.print("HTTP/1.0 204 No Content\r\n\r\n");
       session.requestRestart(millis());
     } else if (method == "POST" && path == "/set") {
+#ifdef CW_FACTORY_WAKE
+      auto* params = ClockwiseParams::getInstance();
+      if (key == params->PREF_SPEAKER_VOLUME)
+      {
+        if (!value.length() || value.length() > 3 || strspn(value.c_str(), "0123456789") != value.length() || value.toInt() > 100)
+          client.print("HTTP/1.0 400 Bad Request\r\n\r\n");
+        else if (!params->saveSpeakerVolume(value.toInt()) || !WaveShareAlarmAudio::applySpeakerVolume(params->speakerVolume))
+          client.print("HTTP/1.0 500 Internal Server Error\r\n\r\n");
+        else
+          client.print("HTTP/1.0 204 No Content\r\n\r\n");
+        return;
+      }
+#endif
       ClockwiseParams::getInstance()->load();
       //a baby seal has died due this ifs
       if (key == ClockwiseParams::getInstance()->PREF_DISPLAY_BRIGHT) {
@@ -211,6 +229,9 @@ struct ClockwiseWebServer
     client.println("HTTP/1.0 204 No Content");
 
     client.printf(HEADER_TEMPLATE_D, ClockwiseParams::getInstance()->PREF_DISPLAY_BRIGHT, ClockwiseParams::getInstance()->displayBright);
+#ifdef CW_FACTORY_WAKE
+    client.printf(HEADER_TEMPLATE_D, ClockwiseParams::getInstance()->PREF_SPEAKER_VOLUME, ClockwiseParams::getInstance()->speakerVolume);
+#endif
     client.printf(HEADER_TEMPLATE_D, ClockwiseParams::getInstance()->PREF_DISPLAY_ABC_MIN, ClockwiseParams::getInstance()->autoBrightMin);
     client.printf(HEADER_TEMPLATE_D, ClockwiseParams::getInstance()->PREF_DISPLAY_ABC_MAX, ClockwiseParams::getInstance()->autoBrightMax);
     client.printf(HEADER_TEMPLATE_D, ClockwiseParams::getInstance()->PREF_SWAP_BLUE_GREEN, ClockwiseParams::getInstance()->swapBlueGreen);

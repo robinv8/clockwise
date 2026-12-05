@@ -3,6 +3,20 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 
+#ifdef CW_FACTORY_WAKE
+class ClockwiseThemeClient : public WiFiClientSecure
+{
+public:
+  size_t readBytes(char* buffer, size_t length) override
+  {
+    // NetworkClientSecure can report no data between TLS records. Stream waits for it.
+    return Stream::readBytes(buffer, length);
+  }
+};
+#else
+using ClockwiseThemeClient = WiFiClientSecure;
+#endif
+
 struct ClockwiseHttpClient
 {
 

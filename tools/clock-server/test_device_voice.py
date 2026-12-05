@@ -82,6 +82,7 @@ class DeviceVoiceTests(unittest.TestCase):
                 if kind == "session.update":
                     self_settings = fields["session"]
                     assert self_settings["turn_detection"]["type"] == "server_vad"
+                    assert self_settings["turn_detection"]["threshold"] == 0.35
 
             def receive(self, *, wait=True):
                 assert not wait

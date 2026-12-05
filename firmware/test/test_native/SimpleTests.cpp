@@ -21,6 +21,7 @@ void run_wifi_setup_state_machine_tests(void);
 // Defined in McpJsonRpcTests.cpp
 void run_mcp_json_rpc_tests(void);
 void run_http_request_tests(void);
+void run_wifi_reachability_tests(void);
 
 int runUnityTests(void) {
   UNITY_BEGIN();
@@ -30,6 +31,7 @@ int runUnityTests(void) {
   run_wifi_setup_state_machine_tests();
   run_mcp_json_rpc_tests();
   run_http_request_tests();
+  run_wifi_reachability_tests();
   return UNITY_END();
 }
 

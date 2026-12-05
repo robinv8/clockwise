@@ -7,6 +7,7 @@
 const char SETTINGS_PAGE[] PROGMEM = R""""(
 <!DOCTYPE html>
 <html>
+<meta charset="utf-8">
 <title>Clockwise Settings</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="https://www.w3schools.com/w3css/4/w3.css">
@@ -26,7 +27,7 @@ const char SETTINGS_PAGE[] PROGMEM = R""""(
     <div id="fw-version" class="w3-bar-item w3-black w3-hover-red"></div>
     <div id="ssid" class="w3-bar-item w3-hover-blue w3-right"></div>
     <div class="w3-bar-item w3-button w3-hover-yellow w3-right" onclick="restartDevice();"><i class='fa fa-power-off'></i> Restart</div>
-    <div id="status" class="w3-bar-item w3-green" style="display:none"><i class='fa fa-floppy-o'></i> Saved! Restart your device</div>
+    <div id="status" class="w3-bar-item w3-green" style="display:none"><i class='fa fa-floppy-o'></i> <span id="status-text"></span></div>
   </div>
 
   <div class="w3-row-padding w3-padding">
@@ -179,6 +180,18 @@ const char SETTINGS_PAGE[] PROGMEM = R""""(
         }        
       ];
 
+      if (settings.speakervolume !== undefined) {
+        const volume = Number(settings.speakervolume);
+        cards.splice(1, 0, {
+          title: "扬声器音量",
+          description: "语音和音乐共用此音量，保存后立即生效。<strong><output id='speaker-volume-value'>" + volume + "</output></strong>",
+          formInput: "<input class='w3-input w3-border' aria-label='扬声器音量' type='range' min='0' max='100' value='" + volume + "' id='speaker-volume' oninput=\"document.getElementById('speaker-volume-value').value=value\">",
+          icon: "fa-volume-up",
+          save: "updatePreference('speakerVolume', document.getElementById('speaker-volume').value)",
+          property: "speakerVolume"
+        });
+      }
+
       var base = document.querySelector('#base');
       cards.forEach(c => {
 
@@ -207,16 +220,19 @@ const char SETTINGS_PAGE[] PROGMEM = R""""(
     function updatePreference(key, value) {
       const xhr = new XMLHttpRequest();
       xhr.onreadystatechange = function () {
-        if (this.readyState == 4 && this.status >= 200 && this.status < 299) {
-          document.getElementById('status').style.display = 'block';
-        }
+        if (this.readyState !== 4) return;
+        const saved = this.status >= 200 && this.status < 299;
+        if (!saved && key !== 'speakerVolume') return;
+        const status = document.getElementById('status');
+        status.classList.toggle('w3-green', saved);
+        status.classList.toggle('w3-red', !saved);
+        document.getElementById('status-text').textContent = key === 'speakerVolume'
+          ? (saved ? '音量已保存' : '音量保存失败') : 'Saved! Restart your device';
+        status.style.display = 'block';
+        setTimeout(() => { status.style.display = 'none'; }, 2000);
       };
       xhr.open('POST', '/set?' + key + '=' + value);
       xhr.send();
-
-      setTimeout(() => {
-        document.getElementById('status').style.display = 'none';
-      }, 2000);
     }
 
     function splitHeaders(request) {

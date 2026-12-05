@@ -1,0 +1,200 @@
+diff --git a/Clockface.cpp b/Clockface.cpp
+--- a/Clockface.cpp
++++ b/Clockface.cpp
+@@ -2,6 +2,7 @@
+ #include "Clockface.h"
+ #include <cstring>
+ #include <new>
++#include <utility>
+ 
+ unsigned long lastMillis = 0;
+ 
+@@ -19,9 +20,72 @@
+   this->_dateTime = dateTime;
+   drawSplashScreen(0xFFE0, "Downloading");
+ 
+-  if (deserializeDefinition()) {
++  const auto *params = ClockwiseParams::getInstance();
++  if (params->canvasServer.isEmpty() || params->canvasFile.isEmpty()) {
++    drawSplashScreen(0xC904, "Params werent set");
++  } else if (deserializeDefinition(params->canvasFile, doc)) {
+     clockfaceSetup();
+-  }
++  } else {
++    drawSplashScreen(0xC904, "Error! Check logs");
++  }
++}
++
++namespace {
++bool validThemeImage(JsonVariantConst value)
++{
++  if (!openImage(value.as<const char *>()))
++    return false;
++  png.close();
++  return true;
++}
++
++bool canRenderTheme(const JsonDocument &definition)
++{
++  if (!definition["setup"].is<JsonArrayConst>() && !definition["loop"].is<JsonArrayConst>())
++    return false;
++  for (JsonVariantConst item : definition["setup"].as<JsonArrayConst>())
++  {
++    const char *type = item["type"].as<const char *>();
++    if (!type || (strcmp(type, "image") == 0 && !validThemeImage(item["image"])))
++      return false;
++  }
++  const JsonArrayConst loop = definition["loop"].as<JsonArrayConst>();
++  for (JsonVariantConst item : loop)
++  {
++    const char *type = item["type"].as<const char *>();
++    if (!type)
++      return false;
++    if (strcmp(type, "sprite") != 0)
++      continue;
++    if (!item["sprite"].is<uint8_t>())
++      return false;
++    const auto ref = item["sprite"].as<uint8_t>();
++    const auto frames = definition["sprites"][ref].as<JsonArrayConst>();
++    if (frames.size() == 0 || frames.size() > 255 ||
++        (!loop[ref]["loopDelay"].as<uint32_t>() && !definition["delay"].as<uint16_t>()))
++      return false;
++    for (JsonVariantConst frame : frames)
++      if (!validThemeImage(frame["image"]))
++        return false;
++  }
++  return true;
++}
++}
++
++bool Clockface::reloadTheme(const char *theme)
++{
++  auto *params = ClockwiseParams::getInstance();
++  DynamicJsonDocument next(doc.capacity());
++  if (!next.capacity() || !deserializeDefinition(theme, next) || !canRenderTheme(next))
++    return false;
++  if (params->canvasFile != theme && !params->saveCanvasFile(theme))
++    return false;
++
++  sprites.clear();
++  doc = std::move(next);
++  clockfaceSetup();
++  lastMillis = millis();
++  return true;
+ }
+ 
+ void Clockface::drawSplashScreen(uint16_t color, const char *msg) {
+@@ -321,45 +385,31 @@
+   }
+ }
+ 
+-bool Clockface::deserializeDefinition()
+-{
++bool Clockface::deserializeDefinition(const String &theme, JsonDocument &definition)
++{
++  const String &server = ClockwiseParams::getInstance()->canvasServer;
++  if (server.isEmpty() || theme.isEmpty())
++    return false;
++
+-  WiFiClientSecure client;
++  ClockwiseThemeClient client;
+-
+-  //WiFiClient client;
+-  //ClockwiseHttpClient::getInstance()->httpGet(&client, "raw.githubusercontent.com", "/jnthas/clock-club/v1/pac-man.json", 443);
+-  //ClockwiseHttpClient::getInstance()->httpGet(&client, "192.168.3.19", "/nyan-cat.json", 4443);
+-
+-  if (ClockwiseParams::getInstance()->canvasServer.isEmpty() || ClockwiseParams::getInstance()->canvasFile.isEmpty()) {
+-    drawSplashScreen(0xC904, "Params werent set");
+-    return false;
+-  }
+-
+-
+-  String server = ClockwiseParams::getInstance()->canvasServer;
+-  String file = String("/" + ClockwiseParams::getInstance()->canvasFile + ".json");
++  String file = "/" + theme + ".json";
+   uint16_t port = 4443;
+-
+   if (server.startsWith("raw.")) {
+     port = 443;
+     file = String("/robegamesios/clock-club/main/shared" + file);
+   }
+ 
+   ClockwiseHttpClient::getInstance()->httpGet(&client, server.c_str(), file.c_str(), port);
+-  
+-  DeserializationError error = deserializeJson(doc, client);
++  const DeserializationError error = deserializeJson(definition, client);
++  client.stop();
+   if (error)
+   {
+-    drawSplashScreen(0xC904, "Error! Check logs");
+-
+     Serial.print("deserializeJson() failed: ");
+     Serial.println(error.c_str());
+-    client.stop();
+-    return false;
+-  }
+-
+-  //TODO check if json is valid
+-
+-  Serial.printf("[Canvas] Building clockface '%s' by %s, version %d\n", doc["name"].as<const char *>(), doc["author"].as<const char *>(), doc["version"].as<const uint16_t>());
+-  client.stop();
++    return false;
++  }
++
++  Serial.printf("[Canvas] Building clockface '%s' by %s, version %d\n",
++                definition["name"] | "", definition["author"] | "", definition["version"].as<uint16_t>());
+   return true;
+ }
+diff --git a/Clockface.h b/Clockface.h
+--- a/Clockface.h
++++ b/Clockface.h
+@@ -25,6 +25,7 @@
+ #include "DateTimeRefresh.h"
+ 
+ #define CLOCKFACE_NAME "cw-cf-0x07"
++#define CW_CANVAS_THEME_RELOAD
+ 
+ const uint8_t CW_ICON_CANVAS[] PROGMEM = { 
+ 	0x00, 0x0e, 0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 
+@@ -44,7 +45,7 @@
+   CWDateTime *_dateTime;
+   uint16_t delay;
+ 
+-  bool deserializeDefinition();
++  bool deserializeDefinition(const String &theme, JsonDocument &definition);
+   void clockfaceSetup();
+   void clockfaceLoop();
+   void renderElements(JsonArrayConst elements);
+@@ -68,5 +69,6 @@
+ public:
+   Clockface(Adafruit_GFX *display);
+   void setup(CWDateTime *dateTime);
++  bool reloadTheme(const char *theme);
+   void update();
+ };
+diff --git a/PNGRender.h b/PNGRender.h
+--- a/PNGRender.h
++++ b/PNGRender.h
+@@ -30,11 +30,18 @@
+ 
+ static bool openImage(const char *base64Image)
+ {
+-  mbedtls_base64_decode(decodedArray, IMAGE_BUFFER_SIZE, &decodedArrayLength, (const unsigned char *)base64Image, strlen(base64Image));
++  if (!base64Image ||
++      mbedtls_base64_decode(decodedArray, IMAGE_BUFFER_SIZE, &decodedArrayLength,
++                            (const unsigned char *)base64Image, strlen(base64Image)) != 0 ||
++      png.openRAM(decodedArray, decodedArrayLength, PNGDraw) != PNG_SUCCESS)
++    return false;
+ 
+-  int rc = png.openRAM(decodedArray, decodedArrayLength, PNGDraw); 
+-  
+-  return (rc == PNG_SUCCESS);
++  if (png.getWidth() > 64 || png.getHeight() > 64)
++  {
++    png.close();
++    return false;
++  }
++  return true;
+ }
+ 
+ 

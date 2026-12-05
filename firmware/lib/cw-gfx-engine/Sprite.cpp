@@ -1,6 +1,10 @@
 
 #include "Sprite.h"
 
+const char* Sprite::name() {
+  return "SPRITE";
+}
+
 boolean Sprite::collidedWith(Sprite* sprite) {
   return (this->_x < sprite->_x + sprite->_width &&
           this->_x + this->_width > sprite->_x &&

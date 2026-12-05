@@ -12,6 +12,11 @@ from voice_network import connect_with_port_retry
 
 ASR_MODEL = "qwen3-asr-flash-realtime"
 TTS_MODEL = "qwen3-tts-flash-realtime"
+ASR_VAD_THRESHOLD = 0.35
+
+
+class NoSpeechDetected(ValueError):
+    pass
 
 
 class SpeechSession:
@@ -67,7 +72,7 @@ def recognize(session, chunks, on_end, transcript_limit=180, start_timeout=None)
     session.send("session.update", session={
         "input_audio_format": "pcm", "sample_rate": RECORD_RATE,
         "input_audio_transcription": {"language": "zh"},
-        "turn_detection": {"type": "server_vad", "silence_duration_ms": 600, "threshold": 0.0},
+        "turn_detection": {"type": "server_vad", "silence_duration_ms": 850, "threshold": ASR_VAD_THRESHOLD},
     })
     session.until("session.updated")
     waiting_since = time.monotonic()
@@ -83,7 +88,7 @@ def recognize(session, chunks, on_end, transcript_limit=180, start_timeout=None)
         if event is not None:
             break
         if not heard_speech and start_timeout is not None and time.monotonic() - waiting_since >= start_timeout:
-            raise ValueError("唤醒后没有听到说话。")
+            raise NoSpeechDetected("唤醒后没有听到说话。")
     session.send("session.finish")
     on_end()
     event = session.until("conversation.item.input_audio_transcription.completed",
@@ -94,7 +99,7 @@ def recognize(session, chunks, on_end, transcript_limit=180, start_timeout=None)
         session.until("session.finished")
     text = event.get("transcript", "").strip()
     if not any(character.isalnum() for character in text):
-        raise ValueError("没听清，请再说一次。")
+        raise NoSpeechDetected("没听清，请再说一次。")
     return text[:transcript_limit]
 
 

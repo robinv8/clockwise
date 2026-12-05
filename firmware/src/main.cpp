@@ -14,6 +14,98 @@
 #include <CWCloudVoice.h>
 #include <StatusController.h>
 
+#ifdef CW_CLOUD_VOICE
+#include <CWVoiceFace.h>
+#include <CWThemeEffects.h>
+
+static CWVoiceFace* voiceFace;
+static CWThemeEffects themeEffects;
+
+static CWVoiceFace::Mode voiceFaceMode()
+{
+  switch (CWCloudVoice::phase)
+  {
+    case CWCloudVoice::Phase::WakeCue:
+    case CWCloudVoice::Phase::Recording: return CWVoiceFace::Mode::Listening;
+    case CWCloudVoice::Phase::Waiting: return CWVoiceFace::Mode::Thinking;
+    case CWCloudVoice::Phase::Playing:
+    case CWCloudVoice::Phase::Draining:
+      return CWCloudVoice::musicPlaying ? CWVoiceFace::Mode::Music : CWVoiceFace::Mode::Speaking;
+    default:
+#ifdef CW_FACTORY_WAKE
+      if (CWCloudVoice::followUpOpen)
+        return CWVoiceFace::Mode::Listening;
+#endif
+      return CWVoiceFace::Mode::Clock;
+  }
+}
+#endif
+
+#ifdef CW_WIFI_DIAGNOSTICS
+#include <atomic>
+#include <esp_system.h>
+#include <esp_wifi.h>
+
+static std::atomic<int> lastWiFiDisconnectReason{-1};
+
+static void logWiFiEvent(arduino_event_t *event)
+{
+  switch (event->event_id)
+  {
+    case ARDUINO_EVENT_WIFI_STA_CONNECTED:
+      Serial.printf("[WiFi diag] %lu ms associated, channel=%u\n", millis(),
+          static_cast<unsigned>(event->event_info.wifi_sta_connected.channel));
+      break;
+    case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
+    {
+      const int reason = event->event_info.wifi_sta_disconnected.reason;
+      lastWiFiDisconnectReason.store(reason, std::memory_order_relaxed);
+      Serial.printf("[WiFi diag] %lu ms disconnected, reason=%d\n", millis(), reason);
+      break;
+    }
+    case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+    {
+      const IPAddress ip(event->event_info.got_ip.ip_info.ip.addr);
+      Serial.printf("[WiFi diag] %lu ms got IP %s\n", millis(), ip.toString().c_str());
+      break;
+    }
+    case ARDUINO_EVENT_WIFI_STA_LOST_IP:
+      Serial.printf("[WiFi diag] %lu ms lost IP\n", millis());
+      break;
+    default:
+      break;
+  }
+}
+
+static void reportWiFiStatus()
+{
+  static uint32_t lastReport = 0;
+  const uint32_t now = millis();
+  if (now - lastReport < 5000)
+    return;
+  lastReport = now;
+
+  const wl_status_t status = WiFi.status();
+  const int reason = lastWiFiDisconnectReason.load(std::memory_order_relaxed);
+#ifdef CW_FACTORY_WAKE
+  constexpr auto internalHeap = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  Serial.printf("[WiFi diag] internal RAM free=%u largest=%u\n",
+      static_cast<unsigned>(heap_caps_get_free_size(internalHeap)),
+      static_cast<unsigned>(heap_caps_get_largest_free_block(internalHeap)));
+#endif
+  if (status == WL_CONNECTED)
+  {
+    Serial.printf("[WiFi diag] %lu ms status=%d ip=%s rssi=%ld dBm channel=%ld lastReason=%d\n",
+        millis(), status, WiFi.localIP().toString().c_str(), static_cast<long>(WiFi.RSSI()),
+        static_cast<long>(WiFi.channel()), reason);
+  }
+  else
+  {
+    Serial.printf("[WiFi diag] %lu ms status=%d lastReason=%d\n", millis(), status, reason);
+  }
+}
+#endif
+
 #define MIN_BRIGHT_DISPLAY_ON 4
 #define MIN_BRIGHT_DISPLAY_OFF 0
 
@@ -91,7 +183,7 @@ void displaySetup(bool swapBlueGreen, bool swapBlueRed, uint8_t displayBright, u
   if (isValidI2SSpeed(i2cSpeed)) {
     mxconfig.i2sspeed = static_cast<HUB75_I2S_CFG::clk_speed>(i2cSpeed);
   } else {
-    Serial.printf("[ERROR] Invalid I2S speed from config:%d\n", i2cSpeed);
+    Serial.printf("[ERROR] Invalid I2S speed from config:%lu\n", static_cast<unsigned long>(i2cSpeed));
   }
 
   // Display Setup
@@ -175,7 +267,15 @@ void setupArduinoOta()
 
 void setup()
 {
+#ifdef CW_FACTORY_WAKE
+  // Keep ordinary larger allocations in PSRAM and leave internal RAM for radio and DMA tasks.
+  heap_caps_malloc_extmem_enable(512);
+#endif
   Serial.begin(115200);
+#ifdef CW_WIFI_DIAGNOSTICS
+  Serial.printf("[WiFi diag] reset reason=%d\n", esp_reset_reason());
+  WiFi.onEvent(logWiFiEvent);
+#endif
 #ifndef CW_S3_PROTOTYPE
   pinMode(ESP32_LED_BUILTIN, OUTPUT);
   StatusController::getInstance()->blink_led(5, 100);
@@ -192,7 +292,13 @@ void setup()
   uint8_t E_pin = ClockwiseParams::getInstance()->E_pin;
   
   displaySetup(ClockwiseParams::getInstance()->swapBlueGreen, ClockwiseParams::getInstance()->swapBlueRed, ClockwiseParams::getInstance()->displayBright, ClockwiseParams::getInstance()->displayRotation, driver, i2cSpeed, E_pin);
+#ifdef CW_CLOUD_VOICE
+  static CWVoiceFace display(*dma_display);
+  voiceFace = &display;
+  clockface = new Clockface(voiceFace);
+#else
   clockface = new Clockface(dma_display);
+#endif
 
   CWAlarm::Output alarmOutput = nullptr;
 #ifdef CW_S3_PROTOTYPE
@@ -204,7 +310,18 @@ void setup()
   CWAlarm::instance().begin(alarmOutput);
 #ifdef CW_S3_PROTOTYPE
 #ifdef CW_CLOUD_VOICE
+  CWCloudVoice::applyBrightness = [](uint8_t level) { dma_display->setBrightness8(level); };
+#ifdef CW_CANVAS_THEME_RELOAD
+  CWCloudVoice::applyTheme = [](const char* theme) {
+    if (!clockface->reloadTheme(theme))
+      return false;
+    themeEffects.invalidate();
+    return true;
+  };
+#endif
+#ifndef CW_FACTORY_WAKE
   CWCloudVoice::begin();
+#endif
 #else
   CWVoice::begin();
 #endif
@@ -231,7 +348,15 @@ void onNetworkReady()
   // AP-side TCP handshakes (SYN) for whole beacon intervals, which stalls
   // the embedded web server. Must run after Wi-Fi init, otherwise
   // esp_wifi_set_ps() fails with ESP_ERR_WIFI_NOT_INIT and the call is lost.
+#ifdef CW_WIFI_DIAGNOSTICS
+  const bool sleepSet = WiFi.setSleep(false);
+  wifi_ps_type_t powerSave = WIFI_PS_NONE;
+  const esp_err_t result = esp_wifi_get_ps(&powerSave);
+  Serial.printf("[WiFi diag] %lu ms disable sleep=%d read power save=%s mode=%d\n", millis(),
+      sleepSet, esp_err_to_name(result), result == ESP_OK ? static_cast<int>(powerSave) : -1);
+#else
   WiFi.setSleep(false);
+#endif
 
   StatusController::getInstance()->ntpConnecting();
   cwDateTime.begin(ClockwiseParams::getInstance()->timeZone.c_str(), 
@@ -241,10 +366,17 @@ void onNetworkReady()
   clockface->setup(&cwDateTime);
 
   setupArduinoOta();
+#ifdef CW_FACTORY_WAKE
+  // Reserve the radio's internal DMA buffers before creating the speech frontend.
+  CWCloudVoice::begin();
+#endif
 }
 
 void loop()
 {
+#ifdef CW_WIFI_DIAGNOSTICS
+  reportWiFiStatus();
+#endif
   cwDateTime.update();
 
   if (CWAlarm::instance().available())
@@ -274,6 +406,18 @@ void loop()
   {
     onNetworkReady();
   }
+#ifdef CW_S3_PROTOTYPE
+  if (wifi.networkReconnected)
+  {
+    wifi.networkReconnected = false;
+    ArduinoOTA.end();
+    wifi.rebindLocalServices();
+    setupArduinoOta();
+#ifdef CW_CLOUD_VOICE
+    CWCloudVoice::reopenSession("Wi-Fi got its address back");
+#endif
+  }
+#endif
 
   if (wifi.isConnected())
   {
@@ -288,7 +432,19 @@ void loop()
   if (wifi.connectionSucessfulOnce)
   {
     clockface->update();
+#ifdef CW_CLOUD_VOICE
+    const uint32_t now = millis();
+    const auto mode = voiceFaceMode();
+    const bool themedMusic = themeEffects.update(*voiceFace, cwDateTime,
+        ClockwiseParams::getInstance()->canvasFile, now, mode == CWVoiceFace::Mode::Music,
+        CWCloudVoice::musicLevels);
+    voiceFace->update(themedMusic ? CWVoiceFace::Mode::Clock : mode, now,
+        CWCloudVoice::mouthLevel(now), CWCloudVoice::musicLevels);
+#endif
   }
 
   automaticBrightControl();
+#ifdef CW_FACTORY_WAKE
+  delay(1);
+#endif
 }

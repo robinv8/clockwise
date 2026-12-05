@@ -1,0 +1,5 @@
+dependencies:
+  espressif/arduino-esp32: "3.3.7"
+  espressif/esp-sr: "2.2.2"
+  espressif/esp_codec_dev: "1.5.11"
+  espressif/esp_websocket_client: "1.5.0"

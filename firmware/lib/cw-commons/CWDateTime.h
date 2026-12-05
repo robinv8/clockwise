@@ -25,6 +25,7 @@ public:
   int getHour();
   int getMinute();
   int getSecond();
+  uint32_t getLocalSeconds();
   long getMilliseconds();
 
   int getDay();
