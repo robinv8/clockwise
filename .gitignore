@@ -11,3 +11,9 @@ sdkconfig*
 .vscode
 
 dependencies.lock
+__pycache__/
+/.mindmux/preferences.json
+/.mindmux/cli/
+/.codex/hooks.json
+/.mcp.json
+/.codex/config.toml

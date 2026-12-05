@@ -6,6 +6,13 @@
 #include "SettingsWebPage.h"
 #include "CWMcp.h"
 #include "HttpRequestReader.h"
+#include "CWAlarmWeb.h"
+#ifdef CW_FACTORY_WAKE
+#include "CWFactoryAudio.h"
+#endif
+#if defined(CW_S3_PROTOTYPE) && !defined(CW_CLOUD_VOICE)
+#include "CWVoiceAudio.h"
+#endif
 
 #ifndef CLOCKFACE_NAME
   #define CLOCKFACE_NAME "UNKNOWN"
@@ -62,7 +69,8 @@ struct ClockwiseWebServer
     }
 
     session.poll(now, [this](WiFiClient& client, const HttpRequestReader& request) {
-      String httpBuffer(request.request().c_str());
+      // Keep binary PCM in std::string; only decode the request headers as text.
+      String httpBuffer(request.request().substr(0, request.headerEnd()).c_str());
       const int method_pos = httpBuffer.indexOf(' ');
       const int path_pos = httpBuffer.indexOf(' ', method_pos + 1);
       if (method_pos <= 0 || path_pos <= method_pos)
@@ -80,11 +88,34 @@ struct ClockwiseWebServer
         value = path.substring(path.indexOf('=') + 1);
         path = path.substring(0, path.indexOf('?'));
       }
-      String body = httpBuffer.substring(request.headerEnd());
-      String headers = httpBuffer.substring(0, request.headerEnd());
+      String headers = httpBuffer;
       headers.toLowerCase();
-      const bool keepAlive = method == "POST" && path == "/mcp" &&
-          headers.indexOf("\r\nconnection: keep-alive\r\n") >= 0;
+      const bool persistent = headers.indexOf("\r\nconnection: keep-alive\r\n") >= 0;
+#if defined(CW_S3_PROTOTYPE) && !defined(CW_CLOUD_VOICE)
+      if (path.startsWith("/api/voice/"))
+      {
+        CWVoice::handle(client, method, path, value, headers,
+            request.request().data() + request.headerEnd(), request.contentLength(), persistent);
+        return persistent;
+      }
+#endif
+      String body(request.request().c_str() + request.headerEnd());
+      const bool keepAlive = method == "POST" && path == "/mcp" && persistent;
+      if (method == "GET" && path == "/api/alarms")
+      {
+        alarmHttpGet(client, persistent);
+        return persistent;
+      }
+      if (method == "POST" && path == "/api/alarms")
+      {
+        // Same-origin UI. Cross-origin forms cannot supply the custom header.
+        if (request.request().find('\0') != std::string::npos ||
+            headers.indexOf("\r\nx-clockwise-alarm: 1\r\n") < 0)
+          alarmHttpStatus(client, "403 Forbidden", persistent);
+        else
+          alarmHttpSave(client, body, persistent);
+        return persistent;
+      }
       processRequest(client, method, path, key, value, body, keepAlive);
       // Both MCP and the settings page schedule restart after the response.
       if (mcpTakeRestartRequest())
@@ -100,6 +131,9 @@ struct ClockwiseWebServer
       client.println("Content-Type: text/html");
       client.println();
       client.println(SETTINGS_PAGE);
+    } else if (method == "GET" && path == "/alarms") {
+      client.print("HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n");
+      client.print(ALARM_PAGE);
     } else if (method == "GET" && path == "/get") {
       getCurrentSettings(client);
     } else if (method == "GET" && path == "/read") {
@@ -117,6 +151,19 @@ struct ClockwiseWebServer
       client.print("HTTP/1.0 204 No Content\r\n\r\n");
       session.requestRestart(millis());
     } else if (method == "POST" && path == "/set") {
+#ifdef CW_FACTORY_WAKE
+      auto* params = ClockwiseParams::getInstance();
+      if (key == params->PREF_SPEAKER_VOLUME)
+      {
+        if (!value.length() || value.length() > 3 || strspn(value.c_str(), "0123456789") != value.length() || value.toInt() > 100)
+          client.print("HTTP/1.0 400 Bad Request\r\n\r\n");
+        else if (!params->saveSpeakerVolume(value.toInt()) || !WaveShareAlarmAudio::applySpeakerVolume(params->speakerVolume))
+          client.print("HTTP/1.0 500 Internal Server Error\r\n\r\n");
+        else
+          client.print("HTTP/1.0 204 No Content\r\n\r\n");
+        return;
+      }
+#endif
       ClockwiseParams::getInstance()->load();
       //a baby seal has died due this ifs
       if (key == ClockwiseParams::getInstance()->PREF_DISPLAY_BRIGHT) {
@@ -166,7 +213,11 @@ struct ClockwiseWebServer
     ClockwiseParams::getInstance()->load();
 
     client.println("HTTP/1.0 204 No Content");
+#ifdef CW_S3_PROTOTYPE
+    client.printf(HEADER_TEMPLATE_D, key, -1); // Unsupported on this board.
+#else
     client.printf(HEADER_TEMPLATE_D, key, analogRead(pin));
+#endif
     
     client.println();
   }
@@ -178,6 +229,9 @@ struct ClockwiseWebServer
     client.println("HTTP/1.0 204 No Content");
 
     client.printf(HEADER_TEMPLATE_D, ClockwiseParams::getInstance()->PREF_DISPLAY_BRIGHT, ClockwiseParams::getInstance()->displayBright);
+#ifdef CW_FACTORY_WAKE
+    client.printf(HEADER_TEMPLATE_D, ClockwiseParams::getInstance()->PREF_SPEAKER_VOLUME, ClockwiseParams::getInstance()->speakerVolume);
+#endif
     client.printf(HEADER_TEMPLATE_D, ClockwiseParams::getInstance()->PREF_DISPLAY_ABC_MIN, ClockwiseParams::getInstance()->autoBrightMin);
     client.printf(HEADER_TEMPLATE_D, ClockwiseParams::getInstance()->PREF_DISPLAY_ABC_MAX, ClockwiseParams::getInstance()->autoBrightMax);
     client.printf(HEADER_TEMPLATE_D, ClockwiseParams::getInstance()->PREF_SWAP_BLUE_GREEN, ClockwiseParams::getInstance()->swapBlueGreen);

@@ -7,6 +7,9 @@
 #include "StatusController.h"
 #include <WiFiManager.h>
 #include "WiFiSetupStateMachine.h"
+#ifdef CW_S3_PROTOTYPE
+#include "CWNetworkRecovery.h"
+#endif
 
 ImprovWiFi improvSerial(&Serial);
 
@@ -21,7 +24,12 @@ ImprovWiFi improvSerial(&Serial);
  */
 struct WiFiController
 {
+#ifdef CW_S3_PROTOTYPE
+  CWNetworkRecovery recovery;
+  bool networkReconnected = false;
+#else
   long elapsedTimeOffline = 0;
+#endif
   bool connectionSucessfulOnce = false;
 
   // Upper bound of bytes parsed per loop() pass to keep rendering responsive.
@@ -74,6 +82,9 @@ struct WiFiController
 
   bool isConnected()
   {
+#ifdef CW_S3_PROTOTYPE
+    return improvSerial.isConnected();
+#else
     if (improvSerial.isConnected()) {
       elapsedTimeOffline = 0;
       return true;
@@ -90,6 +101,7 @@ struct WiFiController
 
       return false;
     }
+#endif
   }
 
   // Returns true if any byte was received (used to detect an Improv session).
@@ -127,19 +139,38 @@ struct WiFiController
 
     connectionSucessfulOnce = true;
     networkReady() = true;
+#ifdef CW_S3_PROTOTYPE
+    recovery.firstConnection();
+#endif
+    startLocalServices();
 
+    Serial.printf("[WiFi] Connected to %s, IP address %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
+  }
+
+  static void startLocalServices()
+  {
     ClockwiseWebServer::getInstance()->startWebServer();
     if (MDNS.begin("clockwise"))
     {
       MDNS.addService("http", "tcp", 80);
     }
-
-    Serial.printf("[WiFi] Connected to %s, IP address %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
   }
+
+#ifdef CW_S3_PROTOTYPE
+  static void rebindLocalServices()
+  {
+    ClockwiseWebServer::getInstance()->stopWebServer();
+    startLocalServices();
+    Serial.printf("[WiFi recovery] local services rebound at %lu ms\n", millis());
+  }
+#endif
 
   // Non-blocking: starts the provisioning flow and returns immediately.
   void begin()
   {
+#ifdef CW_S3_PROTOTYPE
+    recovery.begin();
+#endif
     WiFi.mode(WIFI_STA);
     WiFi.disconnect();
 
@@ -193,6 +224,14 @@ struct WiFiController
     default:
       break;
     }
+#ifdef CW_S3_PROTOTYPE
+    if (connectionSucessfulOnce && !wm.getConfigPortalActive())
+    {
+      const auto* params = ClockwiseParams::getInstance();
+      if (recovery.update(millis(), params->canvasServer, params->wifiSsid, params->wifiPwd))
+        networkReconnected = true;
+    }
+#endif
     return false;
   }
 };

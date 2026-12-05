@@ -16,6 +16,7 @@ private:
 public:
   void begin(const char *timeZone, bool use24format, const char *ntpServer, const char *posixTZ);
   void update();
+  uint32_t getAlarmTime(uint8_t& weekday, uint16_t& minute);
   String getFormattedTime();
   String getFormattedTime(const char* format);
 
@@ -24,6 +25,7 @@ public:
   int getHour();
   int getMinute();
   int getSecond();
+  uint32_t getLocalSeconds();
   long getMilliseconds();
 
   int getDay();

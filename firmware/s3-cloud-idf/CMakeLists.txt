@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+idf_build_set_property(MINIMAL_BUILD ON)
+project(clockwise-s3-cloud)
+idf_component_get_property(arduino_component espressif__arduino-esp32 COMPONENT_LIB)
+target_compile_definitions(${arduino_component} PUBLIC ARDUINO_USB_MODE=1 ARDUINO_USB_CDC_ON_BOOT=1)
