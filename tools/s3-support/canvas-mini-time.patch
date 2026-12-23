@@ -1,0 +1,214 @@
+diff --git a/Clockface.cpp b/Clockface.cpp
+--- a/Clockface.cpp
++++ b/Clockface.cpp
+@@ -3,6 +3,9 @@
+ #include <cstring>
+ #include <new>
+ #include <utility>
++#ifdef CW_FACTORY_WAKE
++#include <HTTPClient.h>
++#endif
+ 
+ unsigned long lastMillis = 0;
+ 
+@@ -18,6 +21,12 @@
+ void Clockface::setup(CWDateTime *dateTime)
+ {
+   this->_dateTime = dateTime;
++#ifdef CW_FACTORY_WAKE
++  // Display the local time while the worker fetches the last selected theme.
++  deserializeJson(doc, R"json({"bgColor":0,"setup":[{"type":"datetime","font":"square",
++    "content":"H:i","x":14,"y":32,"fgColor":65535,"bgColor":0}]})json");
++  clockfaceSetup();
++#else
+   drawSplashScreen(0xFFE0, "Downloading");
+ 
+   const auto *params = ClockwiseParams::getInstance();
+@@ -28,6 +37,7 @@
+   } else {
+     drawSplashScreen(0xC904, "Error! Check logs");
+   }
++#endif
+ }
+ 
+ namespace {
+@@ -35,20 +45,43 @@
+ {
+   if (!openImage(value.as<const char *>()))
+     return false;
++  const bool decoded = png.decode(nullptr, PNG_CHECK_CRC) == PNG_SUCCESS;
+   png.close();
+-  return true;
++  return decoded;
+ }
+ 
+ bool canRenderTheme(const JsonDocument &definition)
+ {
+   if (!definition["setup"].is<JsonArrayConst>() && !definition["loop"].is<JsonArrayConst>())
+     return false;
++  bool hasHour = false;
++  bool hasMinute = false;
+   for (JsonVariantConst item : definition["setup"].as<JsonArrayConst>())
+   {
+     const char *type = item["type"].as<const char *>();
+-    if (!type || (strcmp(type, "image") == 0 && !validThemeImage(item["image"])))
++    if (!type)
+       return false;
+-  }
++    if (strcmp(type, "image") == 0)
++    {
++      if (!validThemeImage(item["image"]))
++        return false;
++    }
++    else if (strcmp(type, "datetime") == 0)
++    {
++      const char* content = item["content"] | "";
++      hasHour |= strpbrk(content, "HhGg") != nullptr;
++      hasMinute |= strchr(content, 'i') != nullptr;
++    }
++    else if (strcmp(type, "text") == 0)
++    {
++      if (!item["content"].is<const char*>())
++        return false;
++    }
++    else if (strcmp(type, "rect") && strcmp(type, "fillrect") && strcmp(type, "line"))
++      return false;
++  }
++  if (!hasHour || !hasMinute)
++    return false;
+   const JsonArrayConst loop = definition["loop"].as<JsonArrayConst>();
+   for (JsonVariantConst item : loop)
+   {
+@@ -74,19 +107,100 @@
+ 
+ bool Clockface::reloadTheme(const char *theme)
+ {
+-  auto *params = ClockwiseParams::getInstance();
+-  DynamicJsonDocument next(doc.capacity());
+-  if (!next.capacity() || !deserializeDefinition(theme, next) || !canRenderTheme(next))
+-    return false;
+-  if (params->canvasFile != theme && !params->saveCanvasFile(theme))
+-    return false;
+-
++  DynamicJsonDocument next(32768);
++  return deserializeDefinition(theme, next) && applyTheme(theme, std::move(next));
++}
++
++bool Clockface::applyTheme(const char *theme, DynamicJsonDocument&& next)
++{
++  auto* params = ClockwiseParams::getInstance();
++  if (!canRenderTheme(next) || (params->canvasFile != theme && !params->saveCanvasFile(theme)))
++    return false;
+   sprites.clear();
+   doc = std::move(next);
+   clockfaceSetup();
+   lastMillis = millis();
+   return true;
+ }
++
++#ifdef CW_FACTORY_WAKE
++namespace {
++class ThemeReader
++{
++public:
++  ThemeReader(NetworkClient& stream, uint32_t began) : stream(stream), began(began) {}
++
++  int read()
++  {
++    while (millis() - began < 3500 && count < 65536)
++    {
++      const int value = stream.read();
++      if (value >= 0)
++      {
++        ++count;
++        return value;
++      }
++      if (!stream.connected())
++        break;
++      vTaskDelay(1);
++    }
++    return -1;
++  }
++
++  size_t readBytes(char* buffer, size_t length)
++  {
++    size_t readCount = 0;
++    while (readCount < length)
++    {
++      const int value = read();
++      if (value < 0)
++        break;
++      buffer[readCount++] = value;
++    }
++    return readCount;
++  }
++
++  bool complete(int length)
++  {
++    while (length < 0 || count < static_cast<size_t>(length))
++    {
++      const int value = read();
++      if (value < 0)
++        return length < 0 && count < 65536 && !stream.connected();
++      if (value != ' ' && value != 9 && value != 10 && value != 13)
++        return false;
++    }
++    return count == static_cast<size_t>(length);
++  }
++
++private:
++  NetworkClient& stream;
++  uint32_t began;
++  size_t count = 0;
++};
++}
++
++bool Clockface::downloadTheme(const char* theme, const char* host, JsonDocument& next)
++{
++  const uint32_t began = millis();
++  if (WiFi.status() != WL_CONNECTED || !*host || !next.capacity())
++    return false;
++  ClockwiseThemeClient client;
++  client.setInsecure();
++  client.setHandshakeTimeout(2);
++  HTTPClient http;
++  http.useHTTP10(true);
++  http.setConnectTimeout(1000);
++  http.setTimeout(1000);
++  const bool upstream = strncmp(host, "raw.", 4) == 0;
++  const String url = String("https://") + host + (upstream ? "/robegamesios/clock-club/main/shared/" : ":4443/") +
++      theme + ".json";
++  if (!http.begin(client, url) || http.GET() != HTTP_CODE_OK || http.getSize() > 65536)
++    return false;
++  ThemeReader reader(http.getStream(), began);
++  return !deserializeJson(next, reader) && reader.complete(http.getSize());
++}
++#endif
+ 
+ void Clockface::drawSplashScreen(uint16_t color, const char *msg) {
+   
+diff --git a/Clockface.h b/Clockface.h
+--- a/Clockface.h
++++ b/Clockface.h
+@@ -70,5 +70,9 @@
+   Clockface(Adafruit_GFX *display);
+   void setup(CWDateTime *dateTime);
+   bool reloadTheme(const char *theme);
++  bool applyTheme(const char* theme, DynamicJsonDocument&& next);
++#ifdef CW_FACTORY_WAKE
++  static bool downloadTheme(const char* theme, const char* host, JsonDocument& next);
++#endif
+   void update();
+ };
+diff --git a/PNGRender.h b/PNGRender.h
+--- a/PNGRender.h
++++ b/PNGRender.h
+@@ -18,6 +18,8 @@
+ 
+ static void PNGDraw(PNGDRAW *pDraw)
+ {
++  if (!pDraw->pUser)
++    return;
+   uint16_t usPixels[64];
+   
+   PNG_POSITION *pPos = (PNG_POSITION *)pDraw->pUser;

@@ -23,6 +23,7 @@ const char SETTINGS_PAGE[] PROGMEM = R""""(
   </div>
 
   <div class="w3-bar w3-black w3-medium">
+    <a id="mini-time-home" class="w3-bar-item w3-button" href="/" hidden>迷你时光首页</a>
     <a class="w3-bar-item w3-button" href="/alarms">Alarms</a>
     <div id="fw-version" class="w3-bar-item w3-black w3-hover-red"></div>
     <div id="ssid" class="w3-bar-item w3-hover-blue w3-right"></div>
@@ -194,6 +195,7 @@ const char SETTINGS_PAGE[] PROGMEM = R""""(
 
       var base = document.querySelector('#base');
       cards.forEach(c => {
+        if (settings.cw_waveshare_s3 === '1' && ['ldrPin','autoBright','E_pin'].includes(c.property)) return;
 
         if (!c.hasOwnProperty('exclusive') || (c.hasOwnProperty('exclusive') && c.exclusive === settings.clockface_name)) {
           var clone = base.cloneNode(true);
@@ -213,7 +215,8 @@ const char SETTINGS_PAGE[] PROGMEM = R""""(
         }
       })
 
-      document.getElementById("ssid").innerHTML = "<i class='fa fa-wifi'></i> " + settings.wifissid
+      document.getElementById("mini-time-home").hidden = settings.cw_waveshare_s3 !== '1';
+      document.getElementById("ssid").textContent = settings.wifissid;
       document.getElementById("fw-version").innerHTML = "<i class='fa fa-code-fork'></i> Firmware v" + settings.cw_fw_version
     }
 

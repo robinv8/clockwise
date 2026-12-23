@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>时光画集 · 迷你时光</title><link rel="icon" href="data:,">
+<link rel="stylesheet" href="/mini.css">
+<style>
+
+
+main{width:min(90%,1160px);margin:18px auto 60px}
+h1{font-size:clamp(32px,4vw,60px);letter-spacing:-.05em;line-height:1.25}
+#intro{margin:10px 0 20px;color:#635f70}
+.bar,#filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.bar{justify-content:space-between;margin:16px 0;gap:12px}
+#filters button,select,#pause{font-size:14px;border:1px solid #d8d5d2;border-radius:24px;padding:8px 14px;background:#fffc}
+#filters button[aria-pressed=true]{background:#27233e;color:#fff}
+#grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:14px}
+.tile{background:white;text-align:left;border-radius:18px;padding:12px;min-width:0}
+.tile canvas,#large canvas{display:block;width:100%;image-rendering:pixelated;border-radius:10px;background:#28243e;aspect-ratio:1}
+.tile b{display:block;margin:9px 4px 0;font-size:16px}
+.tile small{display:block;margin-left:4px;font-weight:400;font-size:12px}
+#large{width:min(90%,448px);padding:20px}
+#large .row{gap:10px;margin:10px 0}
+#large a{font-size:14px;color:#6241b4}
+#large button{min-height:42px;min-width:42px}
+#large canvas{max-height:52vh;max-width:52vh;margin:auto}
+#grid:not(:has(.tile:nth-child(6))){grid-template-columns:repeat(auto-fill,minmax(min(100%,190px),1fr))}
+@media(max-width:720px){#grid,#grid:not(:has(.tile:nth-child(6))){grid-template-columns:1fr 1fr;gap:10px}.tile{padding:8px}#filters{gap:5px}#filters button{font-size:13px;padding:6px 9px}#intro{font-size:14px}main{margin-top:12px}}
+</style></head>
+<body class="inside">
+<header id="site"></header><script src="/site.js"></script>
+<main><div class="kicker"><i></i> MINI TIME &nbsp; / &nbsp; COLLECTION</div><h1>时光画集</h1><p id="intro">六个系列，三十幅会动的像素画。点开表盘看细节，切换时段看山河变色。</p>
+<div id="filters"></div>
+<div class="bar"><b id="count"></b><div><select aria-label="山河天色" id="phase"><option value="-1">跟随本地时间</option><option value="0">清晨</option><option value="1">白天</option><option value="2">黄昏</option><option value="3">夜间</option></select> <button id="pause">暂停动画</button></div></div>
+<div id="grid"></div></main>
+<aside class="credits" aria-label="特别鸣谢">
+  <strong>特别鸣谢</strong>
+  <div>感谢 <a href="https://makerworld.com.cn/zh/models/849189-ma-li-ao-xiang-su-hua-zhong-biao#profileId-837163" target="_blank" rel="noopener noreferrer">若愚工作室</a> 分享<a href="https://makerworld.com.cn/zh/models/849189-ma-li-ao-xiang-su-hua-zhong-biao#profileId-837163" target="_blank" rel="noopener noreferrer">《马里奥像素画钟表》</a>的 3D 打印相框、背部线缆收纳设计和<a href="https://b23.tv/31JPa7O" target="_blank" rel="noopener noreferrer">安装教程</a>。</div>
+  <div>感谢 Jonathas Amaral Barbosa（<a href="https://github.com/jnthas" target="_blank" rel="noopener noreferrer">@jnthas</a>）和所有贡献者。迷你时光基于他们共同开发的开源项目 <a href="https://github.com/jnthas/clockwise" target="_blank" rel="noopener noreferrer">Clockwise</a> 构建。</div>
+</aside>
+<dialog id="large"><div class="row"><h2 id="title"></h2><button id="close" aria-label="关闭">✕</button></div>
+<canvas width="64" height="64"></canvas>
+<div class="row"><button id="back">←</button><a id="try">控制台体验</a><a id="download">下载表盘 JSON</a><button id="forward">→</button></div></dialog>
+<script src="/font.js"></script><script src="/big-font.js"></script><script src="/series.js"></script><script src="/faces.js"></script>
+<script src="/gallery.js"></script></body></html>

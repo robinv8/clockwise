@@ -1,0 +1,15 @@
+*
+!requirements-voice.txt
+!voice.html
+!nas_service.py
+!alibaba_speech.py
+!clock_music.py
+!cloud_voice.py
+!custom_themes.py
+!device_voice.py
+!qwen_realtime.py
+!server.py
+!voice.py
+!voice_intent.py
+!voice_key.py
+!voice_network.py

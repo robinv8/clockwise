@@ -12,8 +12,13 @@ sdkconfig*
 
 dependencies.lock
 __pycache__/
+.DS_Store
+/tools/clock-server/nas/.env
+/tools/clock-server/nas/private/
+/tools/clock-server/nas/music-state/
 /.mindmux/preferences.json
 /.mindmux/cli/
 /.codex/hooks.json
 /.mcp.json
 /.codex/config.toml
+/tools/theme-maker/flash/assets/*.bin

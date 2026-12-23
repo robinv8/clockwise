@@ -14,6 +14,7 @@
 #include "CWAlarmAudio.h"
 #include "CWDateTime.h"
 #include "CWPreferences.h"
+#include "CWThemeSwitch.h"
 
 extern "C" {
 #include <esp_afe_sr_models.h>
@@ -33,7 +34,7 @@ char wakeWordModel[] = "wn9_nihaoxiaozhi";
 const auto* wakeEngine = &esp_afe_sr_v1;
 #endif
 constexpr size_t audioPacket = 2048;
-constexpr size_t controlPacket = 512;
+constexpr size_t controlPacket = 576;
 constexpr size_t speakerBufferSize = 49152;
 constexpr size_t microphoneBufferSize = 65536;
 constexpr size_t rawMicrophoneBufferSize = 98304;
@@ -76,6 +77,10 @@ Phase phase = Phase::Idle;
 bool listening = false;
 bool finished = false;
 bool musicPlaying = false;
+bool visualControl = false;
+#if defined(CW_FACTORY_WAKE) && defined(CW_CANVAS_THEME_RELOAD)
+uint32_t pendingTheme = 0;
+#endif
 #ifdef CW_FACTORY_WAKE
 bool followUpOpen = false;
 uint32_t followUpStarted = 0;
@@ -89,7 +94,6 @@ uint32_t cueHoldMs = 0;
 uint32_t cueSpeakerStartedAt = 0;
 bool cueSpeakerOn = false;
 #endif
-constexpr uint8_t musicStopPin = 0;
 uint8_t musicLevels[3]{};
 int32_t bassSample = 0;
 int32_t midSample = 0;
@@ -169,6 +173,10 @@ void resetTurn()
     WaveShareAlarmAudio::setVoicePlaying(false);
   phase = Phase::Idle;
   musicPlaying = false;
+  visualControl = false;
+#if defined(CW_FACTORY_WAKE) && defined(CW_CANVAS_THEME_RELOAD)
+  pendingTheme = 0;
+#endif
 #ifdef CW_FACTORY_WAKE
   followUpOpen = false;
   followUpSoundAt = 0;
@@ -222,6 +230,20 @@ void signal(const char* kind)
   StaticJsonDocument<64> doc;
   doc["type"] = kind;
   enqueue(doc);
+}
+
+void interruptForLocalAlarm()
+{
+  if (!available)
+    return;
+  const bool notify = connected && phase != Phase::Idle && phase != Phase::WakeCue;
+  resetTurn();
+  capturing = false;
+  if (notify)
+  {
+    listening = false;
+    signal("cancel");
+  }
 }
 
 void pushCredit()
@@ -441,7 +463,6 @@ void begin()
 {
   if (!WaveShareAlarmAudio::microphoneReady)
     return;
-  pinMode(musicStopPin, INPUT_PULLUP);
 #ifdef CW_FACTORY_WAKE
   auto* models = srmodel_load(const_cast<uint8_t*>(factoryModel));
   const char* model = models ? esp_srmodel_filter(models, ESP_WN_PREFIX, nullptr) : nullptr;
@@ -566,7 +587,12 @@ void reopenSession(const char* reason)
 
 void connect()
 {
+#ifdef CW_S3_PROTOTYPE
+  // SNTP sets the system clock used by TLS directly on the S3.
+  if (!available || !CWDateTime::hasValidSystemTime())
+#else
   if (!available || ezt::timeStatus() == timeNotSet)
+#endif
     return;
   const uint32_t now = millis();
   if (socket)
@@ -583,10 +609,12 @@ void connect()
     return;
   lastAttempt = now;
   lastSessionReady = now;
+#ifndef CW_S3_PROTOTYPE
   // ezTime keeps its own UTC clock. TLS checks the system clock.
   const timeval utc{UTC.now(), 0};
   if (settimeofday(&utc, nullptr) != 0)
     return;
+#endif
   esp_websocket_client_config_t config{};
   config.uri = cloudVoiceUri;
   config.cert_pem = cloudVoiceCertificate;
@@ -610,7 +638,7 @@ void connect()
 
 void alarmState(CWDateTime& clock)
 {
-  StaticJsonDocument<640> doc;
+  StaticJsonDocument<1024> doc;
   uint8_t weekday = 0;
   uint16_t minute = 0;
   const uint32_t date = clock.getAlarmTime(weekday, minute);
@@ -619,88 +647,143 @@ void alarmState(CWDateTime& clock)
   doc["minute"] = minute;
   auto& alarms = CWAlarm::instance();
   doc["available"] = alarms.available();
-  auto slots = doc.createNestedArray("alarms");
-  for (uint8_t slot = 0; slot < CWAlarm::count; ++slot)
-  {
-    auto item = slots.createNestedObject();
-    item["enabled"] = alarms.get(slot).enabled != 0;
-    item["firstDate"] = alarms.get(slot).firstDate;
-  }
+  alarms.writeSlots(doc.createNestedArray("alarms"), date, weekday, minute);
   enqueue(doc);
 }
 
-void saveAlarm(JsonObjectConst settings)
+void saveAlarm(JsonObjectConst request, CWDateTime& clock)
 {
+  const JsonObjectConst settings = request["settings"];
   const uint8_t slot = settings["slot"] | static_cast<uint8_t>(CWAlarm::count);
   auto& alarms = CWAlarm::instance();
-  AlarmSchedule alarm;
-  alarm.minute = settings["minute"] | static_cast<uint16_t>(1440);
-  alarm.seconds = settings["seconds"] | static_cast<uint8_t>(0);
-  alarm.repeat = static_cast<AlarmRepeat>(settings["repeat"] | static_cast<uint8_t>(255));
-  alarm.firstDate = settings["firstDate"] | UINT32_MAX;
-  alarm.enabled = 1;
-  const bool saved = settings["slot"].is<uint8_t>() && settings["enabled"] == true &&
-      settings["minute"].is<uint16_t>() && settings["seconds"].is<uint8_t>() &&
-      settings["repeat"].is<uint8_t>() && settings["firstDate"].is<uint32_t>() &&
-      slot < CWAlarm::count && alarms.available() && !alarms.get(slot).enabled &&
-      alarm.valid() && alarms.save(slot, alarm);
-  StaticJsonDocument<96> reply;
+  uint8_t weekday = 0;
+  uint16_t minute = 0;
+  const auto date = clock.getAlarmTime(weekday, minute);
+  bool saved = false;
+  if (slot < CWAlarm::count && alarms.available() && date)
+  {
+    AlarmSchedule alarm = alarms.get(slot);
+    const auto revision = settings["revision"];
+    const bool allowed = revision.isNull()
+        ? !alarm.enabled && settings["enabled"] == true
+        : revision.is<uint32_t>() && revision.as<uint32_t>() == alarm.revision();
+    saved = allowed && alarms.readEdit(settings, alarm) &&
+        (!alarm.enabled || alarm.nextDate(date, weekday, minute)) && alarms.save(slot, alarm);
+  }
+  StaticJsonDocument<160> reply;
   reply["type"] = "alarm_saved";
   reply["ok"] = saved;
+  if (request["requestId"].is<uint32_t>())
+    reply["requestId"] = request["requestId"].as<uint32_t>();
   enqueue(reply);
 }
 
-void controlDisplay(JsonObjectConst request)
+void controlDisplay(JsonObjectConst request, CWDateTime& clock)
 {
   auto* params = ClockwiseParams::getInstance();
   const char* action = request["action"] | "";
   StaticJsonDocument<256> reply;
   reply["type"] = "display_result";
   reply["ok"] = false;
-  if (applyBrightness && strcmp(action, "brightness") == 0 && request["percent"].is<int>())
+  const bool brightness = applyBrightness && strcmp(action, "brightness") == 0;
+#ifdef CW_FACTORY_WAKE
+  const bool volume = strcmp(action, "volume") == 0;
+#else
+  const bool volume = false;
+#endif
+  if ((brightness || volume) && request["percent"].is<int>())
   {
     int percent = request["percent"].as<int>();
     const char* mode = request["mode"] | "";
     if ((strcmp(mode, "set") == 0 && percent >= 0 && percent <= 100) ||
         (strcmp(mode, "adjust") == 0 && percent >= -100 && percent <= 100 && percent != 0))
     {
-      if (strcmp(mode, "adjust") == 0)
-        percent = constrain((params->displayBright * 100 + 127) / 255 + percent, 0, 100);
-      const uint8_t level = (percent * 255 + 50) / 100;
-      if (level == params->displayBright || params->saveDisplayBrightness(level))
+      if (brightness)
       {
-        applyBrightness(level);
-        reply["percent"] = percent;
-        reply["ok"] = true;
+        if (strcmp(mode, "adjust") == 0)
+          percent = constrain((params->displayLevel() * 100 + 127) / 255 + percent, 0, 100);
+        uint8_t level = (percent * 255 + 50) / 100;
+        bool saved;
+        if (params->nightActive)
+        {
+          auto night = params->night;
+          night.brightness = max<uint8_t>(3, level);
+          saved = night.brightness == params->night.brightness || params->saveNight(night);
+        }
+        else
+          saved = level == params->displayBright || params->saveDisplayBrightness(level);
+        if (saved)
+        {
+          applyBrightness(level);
+          visualControl = true;
+          reply["percent"] = (params->displayLevel() * 100 + 127) / 255;
+          reply["ok"] = true;
+        }
       }
+#ifdef CW_FACTORY_WAKE
+      else
+      {
+        if (strcmp(mode, "adjust") == 0)
+          percent = constrain(params->speakerVolume + percent, 0, 100);
+        if (WaveShareAlarmAudio::saveVoiceVolume(percent))
+        {
+          reply["percent"] = percent;
+          reply["ok"] = true;
+        }
+      }
+#endif
     }
   }
-  else if (applyTheme && strcmp(action, "theme_get") == 0)
+  else if (strcmp(action, "theme_get") == 0)
   {
-    reply["theme"] = params->canvasFile;
+#if defined(CW_FACTORY_WAKE) && defined(CW_CANVAS_THEME_RELOAD)
+    reply["theme"] = CWThemeSwitch::instance().current();
     reply["ok"] = true;
+#else
+    reply["theme"] = params->canvasFile;
+    reply["ok"] = applyTheme != nullptr;
+#endif
   }
-  else if (applyTheme && strcmp(action, "theme_set") == 0)
+  else if (strcmp(action, "theme_set") == 0)
   {
     const char* theme = request["theme"] | "";
+#if defined(CW_FACTORY_WAKE) && defined(CW_CANVAS_THEME_RELOAD)
+    uint8_t weekday = 0;
+    uint16_t minute = 0;
+    if (clock.getAlarmTime(weekday, minute))
+      pendingTheme = CWThemeSwitch::instance().request(theme);
+    if (pendingTheme)
+    {
+      visualControl = true;
+      return;
+    }
+#else
     constexpr char allowed[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
     const size_t length = strlen(theme);
-    if (length && length <= 64 && theme[0] != '-' && theme[0] != '_' && strspn(theme, allowed) == length)
+    if (applyTheme && length && length <= 64 && theme[0] != '-' && theme[0] != '_' && strspn(theme, allowed) == length)
       reply["ok"] = applyTheme(theme);
+#endif
   }
   enqueue(reply);
 }
 
-void requestRecording()
+void requestRecording(bool continued)
 {
-  StaticJsonDocument<192> startMessage;
+  StaticJsonDocument<320> startMessage;
   startMessage["type"] = "start";
   startMessage["display"] = applyBrightness != nullptr;
+#if defined(CW_FACTORY_WAKE) && defined(CW_CANVAS_THEME_RELOAD)
+  startMessage["themes"] = true;
+#else
   startMessage["themes"] = applyTheme != nullptr;
+#endif
   startMessage["music"] = true;
   startMessage["clock_actions"] = true;
+  startMessage["alarm_edit"] = true;
+  startMessage["continued"] = continued;
 #ifdef CW_FACTORY_WAKE
   startMessage["follow_up"] = true;
+  startMessage["volume"] = true;
 #endif
   enqueue(startMessage);
   uploading = true;
@@ -788,9 +871,9 @@ void handleControl(const Message& message, CWDateTime& clock, uint32_t now)
     Serial.println("[Voice] Conversation ended; clock face restored");
   }
   else if (strcmp(kind, "alarm_save") == 0 && phase == Phase::Waiting)
-    saveAlarm(doc["settings"].as<JsonObjectConst>());
+    saveAlarm(doc.as<JsonObjectConst>(), clock);
   else if (strcmp(kind, "display") == 0 && phase == Phase::Waiting)
-    controlDisplay(doc.as<JsonObjectConst>());
+    controlDisplay(doc.as<JsonObjectConst>(), clock);
   else if (strcmp(kind, "music_start") == 0 && phase == Phase::Waiting)
   {
     musicPlaying = true;
@@ -816,7 +899,7 @@ void handleControl(const Message& message, CWDateTime& clock, uint32_t now)
   }
 }
 
-void startRecording(size_t channel, uint32_t now, size_t preRollLimit = 3200)
+void startRecording(size_t channel, uint32_t now, size_t preRollLimit = 3200, bool continued = false)
 {
   captureChannel = channel;
 #ifdef CW_FACTORY_WAKE
@@ -846,7 +929,7 @@ void startRecording(size_t channel, uint32_t now, size_t preRollLimit = 3200)
     }
     preRollUsed -= count;
   }
-  requestRecording();
+  requestRecording(continued);
 }
 
 #ifdef CW_FACTORY_WAKE
@@ -855,7 +938,8 @@ void updateWakeCue(uint32_t now)
   using namespace WaveShareAlarmAudio;
   if (now - cueRequestedAt < cueHoldMs)
     return;
-  if (!playbackReady || ClockwiseParams::getInstance()->speakerVolume == 0 || now - cueRequestedAt >= 500)
+  const auto* params = ClockwiseParams::getInstance();
+  if (!playbackReady || params->nightActive || params->speakerVolume == 0 || now - cueRequestedAt >= 500)
   {
     if (cueSpeakerOn)
       setVoicePlaying(false);
@@ -953,7 +1037,7 @@ void readMicrophone(uint32_t now)
            speechFrames.load(std::memory_order_relaxed) >= 4)
   {
     Serial.println("[Voice] Follow-up speech detected");
-    startRecording(0, now, preRollFrames);
+    startRecording(0, now, preRollFrames, true);
   }
 #endif
   for (unsigned block = 0; block < 8; ++block)
@@ -1156,7 +1240,7 @@ void play(uint32_t now)
   for (unsigned chunk = 0; chunk < 4 && playChunk(now); ++chunk) {}
 }
 
-void update(CWDateTime& clock, uint32_t now)
+void update(CWDateTime& clock, uint32_t now, bool stopMusic)
 {
   if (!available || !socket || restartRequested)
     return;
@@ -1183,9 +1267,30 @@ void update(CWDateTime& clock, uint32_t now)
   Message message{};
   while (xQueueReceive(incomingControl, &message, 0) == pdTRUE)
     handleControl(message, clock, now);
+#if defined(CW_FACTORY_WAKE) && defined(CW_CANVAS_THEME_RELOAD)
+  if (pendingTheme)
+  {
+    auto& themes = CWThemeSwitch::instance();
+    const auto result = themes.result(pendingTheme);
+    if (result != CWThemeSwitch::Result::Loading)
+    {
+      const bool applied = result == CWThemeSwitch::Result::Applied;
+      StaticJsonDocument<192> reply;
+      reply["type"] = "display_result";
+      reply["ok"] = applied;
+      if (applied)
+        reply["theme"] = themes.current();
+      enqueue(reply);
+      pendingTheme = 0;
+    }
+  }
+#endif
 #ifdef CW_FACTORY_WAKE
   if (followUpOpen && now - followUpStarted >= followUpWindowMs)
+  {
     followUpOpen = false;
+    signal("session_idle");
+  }
   if (connected && interruptingMusic)
   {
     if (now - lastActivity >= 1400)
@@ -1198,7 +1303,7 @@ void update(CWDateTime& clock, uint32_t now)
     capturing = false;
     return;
   }
-  if (WaveShareAlarmAudio::playing || (musicPlaying && digitalRead(musicStopPin) == LOW))
+  if (WaveShareAlarmAudio::playing || (musicPlaying && stopMusic))
   {
     capturing = false;
     if (phase != Phase::Idle)

@@ -20,9 +20,13 @@
 
 static CWVoiceFace* voiceFace;
 static CWThemeEffects themeEffects;
+static uint32_t themePreviewStarted;
+static bool showingThemePreview;
 
 static CWVoiceFace::Mode voiceFaceMode()
 {
+  if (CWCloudVoice::visualControl && CWCloudVoice::phase == CWCloudVoice::Phase::Waiting)
+    return CWVoiceFace::Mode::Clock;
   switch (CWCloudVoice::phase)
   {
     case CWCloudVoice::Phase::WakeCue:
@@ -31,12 +35,7 @@ static CWVoiceFace::Mode voiceFaceMode()
     case CWCloudVoice::Phase::Playing:
     case CWCloudVoice::Phase::Draining:
       return CWCloudVoice::musicPlaying ? CWVoiceFace::Mode::Music : CWVoiceFace::Mode::Speaking;
-    default:
-#ifdef CW_FACTORY_WAKE
-      if (CWCloudVoice::followUpOpen)
-        return CWVoiceFace::Mode::Listening;
-#endif
-      return CWVoiceFace::Mode::Clock;
+    default: return CWVoiceFace::Mode::Clock;
   }
 }
 #endif
@@ -121,6 +120,11 @@ CWDateTime cwDateTime;
 bool autoBrightEnabled;
 uint32_t autoBrightMillis = 0;
 uint8_t currentBrightSlot = -1;
+
+static void applyDisplayBrightness(uint8_t)
+{
+  dma_display->setBrightness8(ClockwiseParams::getInstance()->displayLevel());
+}
 
 bool isValidI2SSpeed(uint32_t speed) {
   return speed == 8000000 || speed == 16000000 || speed == 20000000;
@@ -209,7 +213,7 @@ void refreshAutoBrightness()
   pinMode(params->ldrPin, INPUT);
 #endif
   if (!autoBrightEnabled)
-    dma_display->setBrightness8(params->displayBright);
+    applyDisplayBrightness(params->displayBright);
 }
 
 void automaticBrightControl()
@@ -302,16 +306,24 @@ void setup()
 
   CWAlarm::Output alarmOutput = nullptr;
 #ifdef CW_S3_PROTOTYPE
+  pinMode(0, INPUT_PULLUP); // Waveshare BOOT
   if (WaveShareAlarmAudio::begin())
-    alarmOutput = WaveShareAlarmAudio::setPlaying;
+    alarmOutput = [](bool on) {
+#ifdef CW_CLOUD_VOICE
+      if (on)
+        CWCloudVoice::interruptForLocalAlarm();
+#endif
+      WaveShareAlarmAudio::setPlaying(on);
+    };
   else
     Serial.println("[Alarm] Speaker initialization failed");
 #endif
   CWAlarm::instance().begin(alarmOutput);
+  alarmWebClock = &cwDateTime;
 #ifdef CW_S3_PROTOTYPE
 #ifdef CW_CLOUD_VOICE
-  CWCloudVoice::applyBrightness = [](uint8_t level) { dma_display->setBrightness8(level); };
-#ifdef CW_CANVAS_THEME_RELOAD
+  CWCloudVoice::applyBrightness = applyDisplayBrightness;
+#if defined(CW_CANVAS_THEME_RELOAD) && !defined(CW_FACTORY_WAKE)
   CWCloudVoice::applyTheme = [](const char* theme) {
     if (!clockface->reloadTheme(theme))
       return false;
@@ -329,7 +341,12 @@ void setup()
 
   // MCP server runtime hooks: local time and immediate brightness apply.
   mcpSetTimeProvider([]() -> String { return cwDateTime.getFormattedTime(); });
-  mcpSetBrightnessHandler([](uint8_t level) { dma_display->setBrightness8(level); });
+  mcpSetBrightnessHandler(applyDisplayBrightness);
+#ifdef CW_FACTORY_WAKE
+  auto* web = ClockwiseWebServer::getInstance();
+  web->applyDisplayLevel = applyDisplayBrightness;
+  web->voiceConnected = []() { return CWCloudVoice::connected.load(); };
+#endif
 
   mcpSetAutoBrightnessHandler(refreshAutoBrightness);
   refreshAutoBrightness();
@@ -364,6 +381,9 @@ void onNetworkReady()
       ClockwiseParams::getInstance()->ntpServer.c_str(),
       ClockwiseParams::getInstance()->manualPosix.c_str());
   clockface->setup(&cwDateTime);
+#if defined(CW_FACTORY_WAKE) && defined(CW_CANVAS_THEME_RELOAD)
+  CWThemeSwitch::instance().request(ClockwiseParams::getInstance()->canvasFile.c_str());
+#endif
 
   setupArduinoOta();
 #ifdef CW_FACTORY_WAKE
@@ -379,28 +399,62 @@ void loop()
 #endif
   cwDateTime.update();
 
-  if (CWAlarm::instance().available())
+  static uint8_t weekday = 0;
+  static uint16_t minute = 0;
+  static uint32_t date = 0;
+  static uint32_t lastSample = 0;
+  const uint32_t now = millis();
+  if (now - lastSample >= 250)
   {
-    static uint8_t weekday = 0;
-    static uint16_t minute = 0;
-    static uint32_t date = 0;
-    static uint32_t lastSample = 0;
-    const uint32_t now = millis();
-    if (now - lastSample >= 250)
-    {
-      lastSample = now;
-      date = cwDateTime.getAlarmTime(weekday, minute);
-    }
-    CWAlarm::instance().tick(now, date, weekday, minute);
+    lastSample = now;
+    date = cwDateTime.getAlarmTime(weekday, minute);
 #ifdef CW_S3_PROTOTYPE
-#ifdef CW_CLOUD_VOICE
-    CWCloudVoice::update(cwDateTime, now);
-#else
-    CWVoice::update(now);
-#endif
-    WaveShareAlarmAudio::update();
+    auto* params = ClockwiseParams::getInstance();
+    const bool active = date && params->night.active(minute);
+    if (active != params->nightActive)
+    {
+      params->nightActive = active;
+      applyDisplayBrightness(params->displayBright);
+    }
 #endif
   }
+  auto& alarms = CWAlarm::instance();
+  alarms.tick(now, date, weekday, minute);
+#ifdef CW_S3_PROTOTYPE
+  static AlarmButton boot;
+  static uint32_t snoozeNotice = 0;
+  static bool showSnooze = false;
+  const auto action = boot.update(now, digitalRead(0) == LOW, alarms.isRinging(),
+#ifdef CW_CLOUD_VOICE
+      CWCloudVoice::musicPlaying
+#else
+      false
+#endif
+  );
+  if (action == AlarmButton::Action::StopAlarm)
+    alarms.stop();
+  if (action == AlarmButton::Action::Snooze)
+  {
+    alarms.snooze(now);
+    snoozeNotice = now;
+    showSnooze = true;
+  }
+#ifdef CW_CLOUD_VOICE
+  CWCloudVoice::update(cwDateTime, now, action == AlarmButton::Action::StopMusic);
+#else
+  CWVoice::update(now);
+#endif
+  WaveShareAlarmAudio::update();
+#endif
+#if defined(CW_FACTORY_WAKE) && defined(CW_CANVAS_THEME_RELOAD)
+  if (CWThemeSwitch::instance().update(*clockface, date && !showSnooze && !alarms.isRinging()))
+  {
+    themeEffects.invalidate();
+    voiceFace->restoreClock();
+    themePreviewStarted = now;
+    showingThemePreview = true;
+  }
+#endif
 
   if (wifi.update()) // also services Improv Serial on every pass
   {
@@ -426,21 +480,49 @@ void loop()
 #endif
     ClockwiseWebServer::getInstance()->handleHttpRequest();
     ArduinoOTA.handle();
+#ifndef CW_S3_PROTOTYPE
     ezt::events();
+#endif
   }
 
   if (wifi.connectionSucessfulOnce)
   {
-    clockface->update();
+#ifdef CW_S3_PROTOTYPE
+    const bool snoozeMessage = showSnooze && now - snoozeNotice < 1600;
+    static uint8_t displayedNotice = 0;
+    const uint8_t notice = snoozeMessage ? 2 : (!date ? 1 : 0);
+    if (notice != displayedNotice)
+    {
+      displayedNotice = notice;
+      dma_display->clearScreen();
+      if (notice)
+      {
+        dma_display->setTextColor(0xFD20);
+        dma_display->setCursor(notice == 1 ? 8 : 2, 28);
+        dma_display->print(notice == 1 ? "--:--" : "Zz 10 min");
+      }
 #ifdef CW_CLOUD_VOICE
-    const uint32_t now = millis();
-    const auto mode = voiceFaceMode();
-    const bool themedMusic = themeEffects.update(*voiceFace, cwDateTime,
-        ClockwiseParams::getInstance()->canvasFile, now, mode == CWVoiceFace::Mode::Music,
-        CWCloudVoice::musicLevels);
-    voiceFace->update(themedMusic ? CWVoiceFace::Mode::Clock : mode, now,
-        CWCloudVoice::mouthLevel(now), CWCloudVoice::musicLevels);
+      else
+        voiceFace->restoreClock();
 #endif
+    }
+    if (showSnooze && !snoozeMessage)
+      showSnooze = false;
+    if (!notice)
+#endif
+    {
+      clockface->update();
+#ifdef CW_CLOUD_VOICE
+      if (showingThemePreview && now - themePreviewStarted >= 900)
+        showingThemePreview = false;
+      const auto mode = showingThemePreview ? CWVoiceFace::Mode::Clock : voiceFaceMode();
+      const bool themedMusic = themeEffects.update(*voiceFace, cwDateTime,
+          ClockwiseParams::getInstance()->canvasFile, now, mode == CWVoiceFace::Mode::Music,
+          CWCloudVoice::musicLevels);
+      voiceFace->update(themedMusic ? CWVoiceFace::Mode::Clock : mode, now,
+          CWCloudVoice::mouthLevel(now), CWCloudVoice::musicLevels);
+#endif
+    }
   }
 
   automaticBrightControl();

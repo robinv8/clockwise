@@ -8,6 +8,7 @@ import re
 import ssl
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,8 +24,18 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
-STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
-          '/index.html': ('index.html', 'text/html; charset=utf-8'),
+STATIC = {'/': ('mini.html', 'text/html; charset=utf-8'),
+          '/collection': ('gallery.html', 'text/html; charset=utf-8'),
+          '/series.js': ('series.js', 'text/javascript; charset=utf-8'),
+          '/gallery.js': ('gallery.js', 'text/javascript; charset=utf-8'),
+          '/faces.js': ('faces.js', 'text/javascript; charset=utf-8'),
+          '/site.js': ('site.js', 'text/javascript; charset=utf-8'),
+          '/control': ('mini.html', 'text/html; charset=utf-8'),
+          '/maker': ('mini.html', 'text/html; charset=utf-8'),
+          '/mini.css': ('mini.css', 'text/css; charset=utf-8'),
+          '/scenery.js': ('scenery.js', 'text/javascript; charset=utf-8'),
+          '/mini.js': ('mini.js', 'text/javascript; charset=utf-8'),
+          '/index.html': ('mini.html', 'text/html; charset=utf-8'),
           '/guide.html': ('guide.html', 'text/html; charset=utf-8'),
           '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
           '/style.css': ('style.css', 'text/css; charset=utf-8'),
@@ -40,6 +51,31 @@ FLASH_STATIC = {
     '/flash/assets/clockwise-esp32-1.4.4-candidate.bin': ('assets/clockwise-esp32-1.4.4-candidate.bin', 'application/octet-stream', 2097152),
     '/flash/assets/waveshare-s3-candidate.bin': ('assets/waveshare-s3-candidate.bin', 'application/octet-stream', 2097152),
 }
+
+CONTROLS = ('/api/mini-time', '/api/alarms')
+
+
+def valid_control(path, data):
+    def integer(value, maximum, minimum=0):
+        return type(value) is int and minimum <= value <= maximum
+
+    if not isinstance(data, dict):
+        return False
+    if path == '/api/alarms':
+        return (set(data) == {'slot', 'revision', 'minute', 'seconds', 'repeat', 'enabled', 'firstDate'}
+                and integer(data['slot'], 3) and integer(data['revision'], 0xffffff)
+                and integer(data['minute'], 1439) and integer(data['repeat'], 2)
+                and type(data['seconds']) is int and data['seconds'] in (30, 60)
+                and type(data['enabled']) is bool and integer(data['firstDate'], 20991231))
+    if len(data) != 1:
+        return False
+    if 'night' not in data:
+        return next(iter(data)) in ('brightness', 'volume') and integer(next(iter(data.values())), 100)
+    n = data['night']
+    return (isinstance(n, dict) and set(n) == {'enabled', 'brightness', 'start', 'end'}
+            and type(n['enabled']) is bool and integer(n['brightness'], 100, 1)
+            and integer(n['start'], 1439) and integer(n['end'], 1439) and n['start'] != n['end'])
+
 
 class Config:
     def __init__(self, env):
@@ -76,9 +112,59 @@ class Clock:
             return res.status, res.headers
     def status(self):
         _, headers = self._request('/get')
-        return {'theme': headers.get('X-canvasFile'), 'firmware': headers.get('X-CW_FW_VERSION'), 'clockface': headers.get('X-CLOCKFACE_NAME')}
+        runtime = headers.get('X-CW_THEME_RUNTIME') == '1'
+        theme = headers.get('X-canvasFile')
+        if runtime:
+            theme = self._runtime_request('/api/mini-time').get('theme')
+        return {'theme': theme, 'firmware': headers.get('X-CW_FW_VERSION'),
+                'clockface': headers.get('X-CLOCKFACE_NAME'), 'runtimeTheme': runtime}
+
+    def _runtime_request(self, path, payload=None):
+        body = json.dumps(payload).encode() if payload is not None else None
+        req = urllib.request.Request(self.config.clock_url + path, data=body,
+                                     headers={'Content-Type': 'application/json',
+                                              'X-Clockwise-Alarm' if path == '/api/alarms' else 'X-Clockwise-Control': '1'})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        with opener.open(req, timeout=3) as response:
+            return {} if response.status == 204 else json.loads(response.read(4096))
+
+    def control(self, path, data=None):
+        if path not in CONTROLS:
+            raise ValueError('unknown control')
+        if data is None:
+            return self._runtime_request(path)
+        self._runtime_request(path, data)
+        state = self._runtime_request(path)
+        if path == '/api/alarms':
+            item = state['alarms'][data['slot']]
+            expected = {k: v for k, v in data.items() if k != 'slot'}
+            expected['revision'] = (data['revision'] + 1) & 0xffffff
+        elif 'night' in data:
+            item, expected = state['night'], data['night']
+        else:
+            item, expected = state, data
+        if any(item.get(k) != value for k, value in expected.items()):
+            raise RuntimeError('unconfirmed write')
+        return state
+
     def switch(self, theme):
         # Device accepts a fixed theme identifier, never a URL from the client.
+        _, headers = self._request('/get')
+        if headers.get('X-CW_THEME_RUNTIME') == '1':
+            number = self._runtime_request('/api/theme', {'theme': theme}).get('id')
+            if type(number) is not int or not 0 < number <= 0xFFFFFFFF:
+                raise RuntimeError('设备没有返回有效的切换编号。')
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                result = self._runtime_request(f'/api/theme?id={number}')
+                if result.get('state') == 'applied' and result.get('theme') == theme:
+                    return {'requestedTheme': theme, 'configurationConfirmed': True,
+                            'restartRequested': False, 'displayConfirmed': True}
+                if result.get('state') != 'loading':
+                    raise RuntimeError('设备未确认加载主题。请重试或选择其他主题。')
+                time.sleep(.15)
+            raise RuntimeError('设备加载主题超时。请核对当前表盘后重试。')
+
         self._request('/set?' + urllib.parse.urlencode({'canvasFile': theme}), post=True)
         current = self.status()
         if current['theme'] != theme:
@@ -133,6 +219,17 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             self.send_json(401, {'error': 'unauthorized'}); return False
         return True
+    def control(self, payload=None):
+        try:
+            with self.server.switch_lock:
+                result = self.server.clock.control(self.path, payload)
+        except urllib.error.HTTPError as exc:
+            self.send_json(exc.code if exc.code in (400, 409, 503) else 502, {'error': 'device rejected'})
+        except (OSError, ValueError, RuntimeError, AttributeError, TypeError, KeyError, IndexError):
+            self.send_json(502, {'error': 'device not confirmed'})
+        else:
+            self.send_json(200, result)
+
     def do_GET(self):
         if self.path in FLASH_STATIC:
             name, content_type, max_size = FLASH_STATIC[self.path]
@@ -170,23 +267,27 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(data)))
             self.end_headers(); self.wfile.write(data); return
         if not self.check(): return
+        if self.path in CONTROLS:
+            return self.control()
         if self.path == '/api/themes':
-            items = []
-            for name in self.server.config.themes:
-                path = self.server.config.theme_dir / (name + '.json')
-                if path.is_file() and not path.is_symlink():
-                    items.append({'id': name, 'name': name})
+            paths = {name: self.server.config.theme_dir / (name + '.json')
+                     for name in self.server.config.themes}
             root = self.server.config.custom_dir
             if root is not None and not root.is_symlink() and root.is_dir():
-                for path in sorted(root.iterdir()):
-                    name = path.stem
-                    if path.suffix == '.json' and valid_id(name) and path.is_file() and not path.is_symlink():
-                        try:
-                            data = json.loads(path.read_text(encoding='utf-8'))
-                            label = data.get('name', name) if isinstance(data, dict) else name
-                            items.append({'id': name, 'name': label if isinstance(label, str) else name})
-                        except (OSError, ValueError):
-                            continue
+                for path in sorted(root.glob('*.json')):
+                    if valid_id(path.stem):
+                        paths.setdefault(path.stem, path)
+            items = []
+            for name, path in paths.items():
+                try:
+                    if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+                        continue
+                    data = json.loads(path.read_text(encoding='utf-8'))
+                    if isinstance(data, dict):
+                        label = data.get('name')
+                        items.append({'id': name, 'name': label if isinstance(label, str) and label else name})
+                except (OSError, ValueError):
+                    continue
             self.send_json(200, {'themes': items}); return
         if self.path == '/api/status':
             try: self.send_json(200, self.server.clock.status())
@@ -206,12 +307,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(404, {'error': 'not found'})
     def do_POST(self):
         if not self.check(): return
-        if self.path not in ('/api/switch', '/api/themes'): self.send_json(404, {'error': 'not found'}); return
+        if self.path not in ('/api/switch', '/api/themes') + CONTROLS: self.send_json(404, {'error': 'not found'}); return
         if self.headers.get_content_type() != 'application/json': self.send_json(415, {'error': 'JSON required'}); return
         try:
             size = int(self.headers.get('Content-Length', '-1'))
             if not 0 < size <= (MAX_CREATE_BODY if self.path == '/api/themes' else MAX_BODY): raise ValueError('invalid size')
             payload = json.loads(self.rfile.read(size))
+            if self.path in CONTROLS:
+                if not valid_control(self.path, payload):
+                    raise ValueError('invalid control')
+                return self.control(payload)
             if self.path == '/api/themes':
                 if not isinstance(payload, dict) or set(payload) != {'theme'}:
                     raise ValueError('invalid payload')
@@ -233,7 +338,10 @@ class Handler(BaseHTTPRequestHandler):
                 if valid_id(theme): self.server.verify_canvas(theme, path)
                 result = self.server.clock.switch(theme)
             self.send_json(200, result)
-        except (OSError, RuntimeError): self.send_json(502, {'error': 'device operation failed; verify device state before retrying'})
+        except RuntimeError as error:
+            self.send_json(502, {'error': str(error)})
+        except (OSError, ValueError, AttributeError):
+            self.send_json(502, {'error': '时钟或主题服务没有确认切换，请核对当前表盘后重试。'})
 
 def main():
     try: config = Config(os.environ)

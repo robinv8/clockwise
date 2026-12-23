@@ -108,6 +108,8 @@ def companion_reply(text, history, allow_alarm=False, *, long_reply=False,
             "普通聊天直接回复文字。只有用户明确要求设置闹钟且时间清楚时才调用 set_alarm 一次。"
             "含糊时先问清楚。设备会在闹钟保存成功后自行确认。"
         )
+    elif allow_display or display_themes is not None or clock_actions or allow_music:
+        rule += "闹钟由时钟的专门流程处理。请勿承诺已设置、修改或取消闹钟。"
     else:
         rule += (
             "这是文字试聊，无法操作时钟或在将来主动提醒。"

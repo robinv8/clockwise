@@ -1,0 +1,34 @@
+services:
+  voice:
+    build:
+      context: ..
+      dockerfile: nas/Dockerfile
+    restart: unless-stopped
+    network_mode: host
+    user: "${CLOCKWISE_UID:?set CLOCKWISE_UID}:${CLOCKWISE_GID:?set CLOCKWISE_GID}"
+    environment:
+      CLOCKWISE_BIND: ${CLOCKWISE_BIND:?set CLOCKWISE_BIND}
+      CLOCK_THEME_DIR: /srv/themes
+      CLOCK_CUSTOM_DIR: /srv/themes
+      CLOCK_THEME_IDS: ${CLOCK_THEME_IDS-}
+      CLOCKWISE_MUSIC_DIR: /srv/clock-music
+      CLOCKWISE_MUSIC_INDEX: /srv/clock-music-index.json
+      CLOCKWISE_MUSIC_HISTORY: /var/lib/clockwise/last-track.json
+    volumes:
+      - ${CLOCKWISE_PRIVATE_DIR:?set CLOCKWISE_PRIVATE_DIR}:/run/clockwise:ro
+      - ${CLOCKWISE_THEME_DIR:-../themes}:/srv/themes:ro
+      - ${CLOCKWISE_MUSIC_DIR:?set CLOCKWISE_MUSIC_DIR}:/srv/clock-music:ro
+      - type: bind
+        source: ${CLOCKWISE_MUSIC_INDEX:?set CLOCKWISE_MUSIC_INDEX}
+        target: /srv/clock-music-index.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - ${CLOCKWISE_STATE_DIR:?set CLOCKWISE_STATE_DIR}:/var/lib/clockwise
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/status', timeout=4).close()"]
+      interval: 20s
+      timeout: 5s
+      retries: 4

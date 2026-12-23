@@ -11,7 +11,7 @@ import ssl
 import threading
 import time
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from http import HTTPStatus
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -20,7 +20,8 @@ import alibaba_speech
 from clock_music import asks_last_track, find_track, last_track_title, music_query, remember_track, track_audio, track_title
 from custom_themes import valid_id
 from server import ID as THEME_ID
-from voice import PORT as DASHBOARD_PORT, VoiceHandler, companion_reply, qwen_config, save_alarm
+from voice import PORT as DASHBOARD_PORT, VoiceHandler, companion_reply, qwen_config, save_alarm, start_date
+from voice_intent import alarm_intent, level_intent, number, phrase
 
 DEVICE_PATH = "/device"
 AUDIO_FRAME = 2048
@@ -32,7 +33,7 @@ WAKE_PREFIX = re.compile(r"^(?:\s*你[\s，,、]*好[\s，,、]*小[\s，,、]*[
                          r"[\s，,、。！？!?：:；;…]*)+")
 
 
-def basic_clock_action(text, allow_themes, themes=None):
+def basic_clock_action(text, allow_themes, themes=None, last_action=None):
     phrase = re.sub(r"[\s，,。！？!?]", "", text)
     phrase = re.sub(r"^(?:小智|请|帮我|麻烦你)+", "", phrase)
     if re.fullmatch(r"(?:退下|结束(?:这次)?对话|先这样|不用聊了)(?:吧|了)?", phrase):
@@ -41,6 +42,8 @@ def basic_clock_action(text, allow_themes, themes=None):
         return {"action": "clock_time"}
     if not allow_themes:
         return None
+    if last_action == "theme" and re.fullmatch(r"(?:再|接着)(?:切换|换|选|挑)(?:另)?(?:一个|个|一下)(?:吧|啊)?", phrase):
+        return {"action": "theme", "mode": "next"}
     if re.fullmatch(r"随机(?:切换|换|选|挑)(?:成|到|一个|个|一下)?(?:表盘)?(?:主题|主体)(?:吧|啊)?", phrase):
         return {"action": "theme", "mode": "random"}
     if re.fullmatch(r"(?:切换|更换|换|切)(?:一下|一个|个)?(?:时钟)?(?:主题|主体|表盘)(?:吧|啊)?", phrase):
@@ -84,13 +87,16 @@ def voice_themes(env):
     for theme, path in paths.items():
         label = theme
         try:
-            if not path.is_symlink() and path.is_file():
-                data = json.loads(path.read_text(encoding="utf-8"))
-                name = data.get("name") if isinstance(data, dict) else None
-                if isinstance(name, str) and name.strip():
-                    label = name.strip()[:80]
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+                continue
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                continue
+            name = data.get("name")
+            if isinstance(name, str) and name.strip():
+                label = name.strip()[:80]
         except (OSError, ValueError):
-            pass
+            continue
         themes[theme] = label
     return themes
 
@@ -107,6 +113,7 @@ class Dashboard:
     def status(self):
         with self.lock:
             return {**self.state, "mode": "wake",
+                    "version": "2.0.0-dev",
                     "deepseekConfigured": bool(os.environ.get("DEEPSEEK_API_KEY"))}
 
     def server(self):
@@ -138,6 +145,20 @@ class DeviceSession:
         self.dashboard = None
         self.last_music_title = last_track_title()
         self.pending_music_title = None
+        self.last_music_query = None
+        self.last_music_track = None
+        self.pending_music_track = None
+        self.last_action = None
+        self.last_alarm = None
+        self.pending_alarm = None
+        self.request_id = 0
+
+    def clear_dialogue(self):
+        self.history.clear()
+        self.last_turn = 0.0
+        self.last_action = None
+        self.last_alarm = None
+        self.pending_alarm = None
 
     def update(self, **fields):
         if self.dashboard is not None:
@@ -167,9 +188,13 @@ class DeviceSession:
             else:
                 raise ValueError("录音期间收到无效消息。")
 
-    def wait_for(self, kind):
+    def wait_for(self, kind, timeout=40, request_id=None):
+        deadline = time.monotonic() + timeout
         while True:
-            frame = self.receive(timeout=40)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError()
+            frame = self.receive(timeout=remaining)
             if isinstance(frame, bytes):
                 continue  # A final microphone packet may already be in flight.
             if frame["type"] == "credit":
@@ -180,11 +205,16 @@ class DeviceSession:
                 if self.pending_music_title:
                     self.last_music_title = self.pending_music_title
                     self.pending_music_title = None
+                    if self.pending_music_track:
+                        self.last_music_query, self.last_music_track = self.pending_music_track
                     remember_track(self.last_music_title)
                 if kind == "credit":
                     return frame
-            elif frame["type"] == kind:
+            elif frame["type"] == kind and (request_id is None or frame.get("requestId") == request_id):
                 return frame
+            elif ((request_id is not None and frame["type"] == kind) or
+                  (kind == "alarm_state" and frame["type"] == "alarm_saved")):
+                continue  # An earlier acknowledgement may arrive after its deadline.
             elif frame["type"] == "cancel":
                 raise PlaybackCancelled()
             else:
@@ -198,9 +228,9 @@ class DeviceSession:
             self.link.send(frame)
             self.pending_audio += len(frame)
 
-    def schedule(self, alarm):
+    def alarm_state(self):
         self.send("alarm_get")
-        state = self.wait_for("alarm_state")
+        state = self.wait_for("alarm_state", timeout=5)
         date, minute = state.get("date"), state.get("minute")
         if type(date) is not int or type(minute) is not int or not 0 <= minute < 1440:
             raise ValueError("时钟尚未同步本地时间。")
@@ -208,7 +238,10 @@ class DeviceSession:
             now = datetime.strptime(str(date), "%Y%m%d").replace(hour=minute // 60, minute=minute % 60)
         except ValueError as error:
             raise ValueError("时钟尚未同步本地时间。") from error
+        return now, state
 
+    def schedule(self, alarm):
+        now, state = self.alarm_state()
         def alarm_request(body=None):
             if body is None:
                 return json.dumps(state).encode()
@@ -219,20 +252,151 @@ class DeviceSession:
 
         return save_alarm(alarm, now, alarm_request)
 
-    def change_display(self, action, themes):
-        if action["action"] == "brightness":
+    @staticmethod
+    def describe_alarm(date, minute):
+        hour, minute = divmod(minute, 60)
+        day = f"{date // 100 % 100}月{date % 100}日" if date else ""
+        return f"{day}{hour}点{minute:02d}分"
+
+    def write_alarm(self, slot, original, settings):
+        self.request_id += 1
+        revision = original["revision"]
+        self.send("alarm_save", requestId=self.request_id,
+                  settings=dict(settings, slot=slot, revision=revision))
+        try:
+            ack = self.wait_for("alarm_saved", timeout=2.5, request_id=self.request_id)
+        except TimeoutError:
+            ack = None
+        if ack is not None and ack.get("ok") is not True:
+            return None
+        try:
+            _, state = self.alarm_state()
+        except TimeoutError:
+            return None
+        actual = state["alarms"][slot]
+        if (actual["revision"] == ((revision + 1) & 0xFFFFFF) and
+                all(actual.get(key) == value for key, value in settings.items())):
+            return actual
+        return None
+
+    def manage_alarm(self, command):
+        now, state = self.alarm_state()
+        if state.get("available") is not True:
+            return "时钟的闹钟暂不可用。"
+        alarms = state["alarms"]
+        active = [(slot, item) for slot, item in enumerate(alarms) if item["enabled"]]
+        action = command["action"]
+        day = command.get("day")
+        part = command.get("part")
+        if action == "alarm_create":
+            try:
+                date = start_date(command, now)
+            except ValueError as error:
+                return str(error)
+            settings = {key: command[key] for key in ("minute", "seconds", "repeat")}
+            settings.update(enabled=True, firstDate=date)
+            existing = next(((slot, item) for slot, item in active
+                             if all(item.get(key) == value for key, value in settings.items())), None)
+            if existing:
+                slot, item = existing
+                self.last_alarm = slot, item["revision"]
+                return f"已经有{self.describe_alarm(item['nextDate'], item['minute'])}的同一条闹钟。"
+            slot = next((slot for slot, item in enumerate(alarms) if not item["enabled"]), None)
+            if slot is None:
+                return "四个闹钟都已启用，请先取消一个。"
+            item = self.write_alarm(slot, alarms[slot], settings)
+            if item is None:
+                return "我没能确认闹钟已保存，请先查看闹钟列表。"
+            self.last_alarm = slot, item["revision"]
+            return f"已设置{self.describe_alarm(item['nextDate'], item['minute'])}的闹钟，响铃{item['seconds']}秒。"
+
+        requested_day = (now + timedelta(days=day == "tomorrow")).date() if day else None
+
+        def matches_date(item):
+            if requested_day is None:
+                return True
+            requested = int(requested_day.strftime("%Y%m%d"))
+            next_date = item.get("nextDate", 0)
+            return next_date == requested or (0 < next_date < requested and
+                (item["repeat"] == 2 or item["repeat"] == 1 and requested_day.weekday() < 5))
+
+        candidates = [(slot, item) for slot, item in active if matches_date(item)
+                      and (command.get("slot") is None or command["slot"] == slot)
+                      and (part is None or (item["minute"] < 720) == (part == "morning"))
+                      and (command.get("minute") is None or command["minute"] == item["minute"])]
+        if action == "alarm_query":
+            if not candidates:
+                self.last_alarm = None
+                return "这个时间没有已启用的闹钟。" if day else "现在没有符合条件的闹钟。"
+            if len(candidates) == 1:
+                slot, item = candidates[0]
+                self.last_alarm = slot, item["revision"]
+            else:
+                self.last_alarm = None
+            if day:
+                date = int(requested_day.strftime("%Y%m%d"))
+                times = [self.describe_alarm(date, item["minute"]) for _, item in candidates]
+            else:
+                times = [self.describe_alarm(item["nextDate"], item["minute"]) for _, item in
+                         sorted(candidates, key=lambda pair: (pair[1]["nextDate"] or 99999999, pair[1]["minute"]))]
+            return "闹钟时间是" + "、".join(times[:1] if command.get("next_only") else times) + "。"
+
+        if day is None and command.get("slot") is None and command.get("minute") is None:
+            if self.last_alarm is not None:
+                candidates = [(slot, item) for slot, item in candidates if (slot, item["revision"]) == self.last_alarm]
+            elif command.get("recent"):
+                return "还没有可以指代的闹钟，请说它的时间或编号。"
+        if not candidates:
+            return "找不到这条闹钟，请先查询后重试。"
+        if len(candidates) > 1:
+            self.pending_alarm = command, {slot: item["revision"] for slot, item in candidates}
+            choices = [f"{slot + 1}号是{self.describe_alarm(item['nextDate'], item['minute'])}"
+                       for slot, item in candidates]
+            return "有多条符合条件的闹钟。" + "，".join(choices) + "。请说闹钟编号。"
+        slot, original = candidates[0]
+        if ("candidate_revisions" in command and
+                command["candidate_revisions"].get(slot) != original["revision"]):
+            return "这条闹钟刚刚发生了变化，请先查询。"
+        settings = {key: original[key] for key in ("enabled", "minute", "seconds", "repeat", "firstDate")}
+        if action == "alarm_cancel":
+            settings["enabled"] = False
+        else:
+            minute = command.get("new_minute")
+            if minute is None:
+                return "想改到几点？请说出新的时间。"
+            settings["minute"] = minute
+            if command.get("new_day"):
+                if settings["repeat"]:
+                    return "这是重复闹钟，只需告诉我新的响铃时刻。"
+                try:
+                    settings["firstDate"] = start_date(dict(minute=minute, day=command["new_day"]), now)
+                except ValueError as error:
+                    return str(error)
+        item = self.write_alarm(slot, original, settings)
+        if item is None:
+            return "我没能确认闹钟已更新，请先查看闹钟列表。"
+        if action == "alarm_cancel":
+            self.last_alarm = None
+            return f"已取消{self.describe_alarm(original['nextDate'], item['minute'])}的闹钟。"
+        self.last_alarm = slot, item["revision"]
+        return f"这条闹钟已改为{self.describe_alarm(item['nextDate'], item['minute'])}。"
+
+    def change_display(self, action, themes, *, require_theme_confirmation=False):
+        if action["action"] in ("brightness", "volume"):
             self.send("display", **action)
             result = self.wait_for("display_result")
             percent = result.get("percent")
+            label = "亮度" if action["action"] == "brightness" else "音量"
             if result.get("ok") is True and type(percent) is int and 0 <= percent <= 100:
-                return f"亮度已调到百分之{percent}。", True
-            return "这次没能保存亮度，请再试一次。", False
+                return f"{label}已调到百分之{percent}。", True
+            return f"这次没能保存{label}，请再试一次。", False
 
         if not themes:
             return "还没有配置可切换的主题。", False
         mode = action["mode"]
         if mode == "list":
-            return "可用主题有：" + "、".join(themes.values()) + "。", False
+            choices = list(themes.values())[:3]
+            return "可以试试" + "、".join(choices) + "。", False
         if mode in ("next", "random"):
             self.send("display", action="theme_get")
             result = self.wait_for("display_result")
@@ -249,7 +413,8 @@ class DeviceSession:
         else:
             theme = action["theme"]
         self.send("display", action="theme_set", theme=theme)
-        if self.wait_for("display_result").get("ok") is True:
+        result = self.wait_for("display_result", timeout=9)
+        if result.get("ok") is True and (not require_theme_confirmation or result.get("theme") == theme):
             return f"已切换到「{themes[theme]}」主题。", True
         return f"「{themes[theme]}」主题暂时加载失败，当前表盘继续显示。", False
 
@@ -262,8 +427,11 @@ class DeviceSession:
             self.send("follow_up")
 
     def run_turn(self, *, allow_display=False, allow_themes=False, allow_music=False,
-                 follow_up=False, clock_actions=False):
+                 follow_up=False, clock_actions=False, alarm_edit=False, volume=False,
+                 continued=None):
         self.pending_audio = 0
+        if continued is False or time.monotonic() - self.last_turn > 120:
+            self.clear_dialogue()
         self.update(message="已唤醒，正在识别语音…", busy=True)
         host, key = qwen_config()
         text = alibaba_speech.transcribe(host, key, self.capture(), lambda: self.send("stop"),
@@ -271,41 +439,68 @@ class DeviceSession:
         text = WAKE_PREFIX.sub("", text, count=1)
         if re.fullmatch(r"[嗯啊哦呃额诶哈唔欸哎呀\s，,。！!？?…]*", text):
             raise alibaba_speech.NoSpeechDetected("唤醒后没有听到指令。")
-        last_music_question = allow_music and asks_last_track(text)
-        query = music_query(text) if allow_music and not last_music_question else None
+        themes = voice_themes(os.environ) if allow_themes else None
+        command = basic_clock_action(text, allow_themes, themes, self.last_action) if clock_actions else None
+        if command is None and (allow_display or volume):
+            command = level_intent(text)
+            if command and ((command["action"] == "volume" and not volume) or
+                            (command["action"] == "brightness" and not allow_display)):
+                command = {"action": "clarify", "reply": "当前固件不支持这项语音调节。"}
+        if self.pending_alarm:
+            pending, revisions = self.pending_alarm
+            self.pending_alarm = None
+            choice = re.fullmatch(r"(?:第)?([一二三四1-4])(?:号|个)(?:闹钟)?(?:吧)?", phrase(text))
+            if command is None and choice:
+                command = dict(pending, slot=number(choice[1]) - 1, candidate_revisions=revisions)
+        if command is None and alarm_edit:
+            command = alarm_intent(text)
+            if command is None and re.search("闹钟|叫醒|起床提醒", text):
+                command = {"action": "clarify", "reply": "你想查询、新建、修改还是取消闹钟？请说清时间。"}
+        story = command is None and re.search(r"(?:讲|说|放|听|来).{0,8}故事", phrase(text))
+        last_music_question = allow_music and command is None and asks_last_track(text)
+        next_music = allow_music and command is None and re.fullmatch(
+            r"(?:请|帮我|给我|小智)*(?:播放|播|放|切到|切换到|来)?(?:下(?:一)?[首曲]|换(?:一)?首|切歌)(?:歌|音乐)?(?:吧|啊)?", phrase(text))
+        if next_music and self.last_music_track is None:
+            command = {"action": "clarify", "reply": "你想听哪位歌手或哪首歌？"}
+        if last_music_question:
+            command = {"action": "last_music"}
+        query = ((self.last_music_query if next_music else music_query(text))
+                 if allow_music and command is None and not story else None)
         if query is not None:
-            track = find_track(query)
+            track = find_track(query, exclude=self.last_music_track, broaden=True) if next_music else find_track(query)
             if track is None:
-                reply = (f"NAS 曲库里没有找到与「{query}」匹配的歌曲。" if query
-                         else "NAS 曲库里没有可播放的音乐。")
+                reply = ("曲库里没有可播放的下一首。" if next_music else
+                         f"NAS 曲库里没有找到与「{query}」匹配的歌曲。" if query else
+                         "NAS 曲库里没有可播放的音乐。")
                 alibaba_speech.speak(host, key, reply, self.play)
             else:
+                self.clear_dialogue()
                 self.update(message="正在播放 NAS 音乐…")
                 self.send("music_start")
                 title = track_title(track)
                 self.pending_music_title = title
-                reply = f"已播放《{title}》。"
+                self.pending_music_track = query, track
+                reply = ""
             try:
                 if track is not None:
                     with closing(track_audio(track)) as chunks:
                         for pcm in chunks:
                             self.play(pcm)
                 self.finish_playback(follow_up and track is None)
+                if track is not None:
+                    reply = f"已播放《{title}》。" if self.pending_music_title is None else "设备没有确认播放。"
             finally:
                 self.pending_music_title = None
+                self.pending_music_track = None
             self.update(message=LISTENING, busy=False, lastError="",
                         lastResult="你说：" + text + "\n迷你时光：" + reply)
             return
-        if time.monotonic() - self.last_turn > 120:
-            self.history.clear()
-        themes = voice_themes(os.environ) if allow_themes else None
-        command = basic_clock_action(text, allow_themes, themes) if clock_actions else None
-        if last_music_question:
-            command = {"action": "last_music"}
         reply = ""
         display_completed = False
-        if command is None:
-            options = {"allow_alarm": True, "long_reply": True}
+        if story:
+            reply, _ = companion_reply(text, self.history, long_reply=True)
+        elif command is None:
+            options = {"allow_alarm": not alarm_edit, "long_reply": True}
             if allow_display or allow_themes:
                 options.update(allow_display=allow_display, display_themes=themes)
             if clock_actions:
@@ -314,13 +509,15 @@ class DeviceSession:
                 options["allow_music"] = True
             self.update(message="DeepSeek 正在组织回答…")
             reply, command = companion_reply(text, self.history, **options)
+            if (alarm_edit and command is None and re.search("闹钟|主题|表盘|亮度|音量|歌曲|音乐", reply)
+                    and re.search(r"(?:已经|刚刚|成功|已)(?:为你|帮你|给你|把)?(?:设|调|换|切|播|取消|保存)", reply)):
+                reply = "设备没有确认这项操作，请再明确说一次。"
         if command is not None:
             action = command.get("action")
             if action == "session_end":
                 self.send("session_end")
                 self.wait_for("session_ended")
-                self.history.clear()
-                self.last_turn = 0.0
+                self.clear_dialogue()
                 self.update(message=LISTENING, busy=False, lastError="", lastResult="")
                 return
             if action == "clock_time":
@@ -334,22 +531,30 @@ class DeviceSession:
             elif action == "last_music":
                 reply = (f"刚才播放的是《{self.last_music_title}》。" if self.last_music_title
                          else "我还没有找到时钟最近播放的歌曲记录。")
-            elif action in ("brightness", "theme"):
-                reply, display_completed = self.change_display(command, themes)
+            elif action == "clarify":
+                reply = command["reply"]
+            elif action in ("brightness", "theme", "volume"):
+                reply, display_completed = self.change_display(
+                    command, themes, require_theme_confirmation=continued is not None)
+                if display_completed:
+                    self.last_action = action
+            elif alarm_edit and (action is None or action.startswith("alarm_")):
+                command = command if action is not None else dict(command, action="alarm_create")
+                try:
+                    reply = self.manage_alarm(command)
+                except ValueError as error:
+                    reply = str(error)
             else:
                 reply = self.schedule(command)
-        if display_completed:
-            self.history.clear()
-            self.last_turn = 0.0
-        else:
-            self.history = (self.history + [
-                {"role": "user", "content": text}, {"role": "assistant", "content": reply},
-            ])[-4:]
-            self.last_turn = time.monotonic()
+        self.history = (self.history + [
+            {"role": "user", "content": text}, {"role": "assistant", "content": reply},
+        ])[-4:]
+        self.last_turn = time.monotonic()
         self.update(message="正在合成和播报语音…")
-        for paragraph in speech_paragraphs(reply):
-            alibaba_speech.speak(host, key, paragraph, self.play, max_reply=None)
-        self.finish_playback(follow_up and not display_completed)
+        if not (display_completed and continued is not None):
+            for paragraph in speech_paragraphs(reply):
+                alibaba_speech.speak(host, key, paragraph, self.play, max_reply=None)
+        self.finish_playback(follow_up)
         self.update(message=LISTENING, busy=False, lastError="",
                     lastResult="你说：" + text + "\n迷你时光：" + reply)
 
@@ -358,24 +563,34 @@ class DeviceSession:
         self.update(message=LISTENING, busy=False)
         while True:
             frame = self.receive()
+            if isinstance(frame, dict) and frame["type"] == "session_idle":
+                self.clear_dialogue()
+                continue
             if isinstance(frame, dict) and frame["type"] == "start":
                 try:
                     self.run_turn(allow_display=frame.get("display") is True,
                                   allow_themes=frame.get("themes") is True,
                                   allow_music=frame.get("music") is True,
                                   follow_up=frame.get("follow_up") is True,
-                                  clock_actions=frame.get("clock_actions") is True)
+                                  clock_actions=frame.get("clock_actions") is True,
+                                  alarm_edit=frame.get("alarm_edit") is True,
+                                  volume=frame.get("volume") is True,
+                                  continued=frame.get("continued"))
                 except alibaba_speech.NoSpeechDetected:
+                    self.clear_dialogue()
                     self.send("ready")
                     self.update(message=LISTENING, busy=False, lastError="", lastResult="")
                 except PlaybackCancelled:
+                    self.clear_dialogue()
                     self.send("ready")
                     self.update(message=LISTENING, busy=False, lastError="")
                 except (ValueError, TimeoutError) as error:
+                    self.clear_dialogue()
                     self.send("error", message=str(error)[:100])
                     self.send("ready")
                     self.update(message=LISTENING, busy=False, lastError=str(error))
                 except OSError:
+                    self.clear_dialogue()
                     message = "模型或语音连接暂时不可用。"
                     self.send("error", message=message)
                     self.send("ready")

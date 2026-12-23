@@ -1,13 +1,14 @@
-<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>从零制作像素时钟 · 像素时光</title><link rel="stylesheet" href="/style.css"></head><body><div class="app"><header class="topbar"><div class="brand"><span class="logo">✳</span> 像素时光 <small>PIXEL TIME / 主题造物所</small></div><div class="topbar-actions"><a class="guide-link" href="/">返回主题制作 ↗</a><a class="guide-link" href="/flash/">固件烧录（测试版） ↗</a></div></header><main><section class="guide-section" aria-label="从零制作指南"><p class="eyebrow">GETTING STARTED / 64 × 64</p><h2>从零制作指南<span>.</span></h2><p class="guide-intro">从选购、组装、刷机到制作主题，一步步把时钟点亮。</p><article class="guide-details"><div class="guide-body"><h1>从零制作像素时钟</h1>
-<blockquote>
-<p>初稿 · 面向第一次制作的朋友。本文以 64×64、P2.5 点阵屏和 ESP32 开发板为参考。不同屏幕、开发板和固件的接口可能不同；通电前请按实物丝印和固件配置逐项核对。</p>
-</blockquote>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><link rel="stylesheet" href="/mini.css"><title>从零制作指南 · 迷你时光</title></head><body class="inside"><header id="site"></header><script src="/site.js"></script>
+<main class="manual"><div class="kicker"><i></i> MINI TIME &nbsp; / &nbsp; DIY GUIDE</div>
+<h1>从零制作指南</h1><p class="intro">从选购一块屏幕，到点亮自己的像素时钟。</p>
+<div class="guide-layout"><div class="toc"><a href="#step1">01　准备材料</a><a href="#step2">02　分方案接线</a><a href="#step3">03　A 引脚表</a><a href="#step4">04　固件烧录</a><a href="#step5">05　点亮安装</a><a href="#step6">06　选用表盘</a><a href="#faq">常见问题</a></div>
+<article><p>先看板子上有没有 HUB75 接口。只有两排 GPIO 的小板走 A，使用微雪专用驱动板走 B。两条路线共用 64×64 点阵屏，接线和固件各不相同。</p>
+<div class="board-routes"><a href="#wroom"><strong>A　普通小板逐根接线</strong><small>ESP32-WROOM-32 · 4 MB 开发板</small>适合复刻原作或已有小板的朋友。另备屏幕电源和逐线连接件。<b>查看接线方法 →</b></a><a href="#matrix"><strong>B　专用驱动板整排连接</strong><small>微雪 ESP32-S3-RGB-Matrix · N32R16V</small>适合想少接线的新手。Type-C 接电源，板子到屏幕仍有信号线和电源线。<b>查看接线方法 →</b></a></div>
 <p>这份指南参考了若愚工作室的 <a href="https://makerworld.com.cn/zh/models/849189-ma-li-ao-xiang-su-hua-zhong-biao#profileId-837163">马里奥像素画钟表</a>，它基于 <a href="https://github.com/jnthas/clockwise">Clockwise 开源项目</a>，并提供了 3D 打印外壳和<a href="https://b23.tv/31JPa7O">视频安装教程</a>。外壳模型请到原作品页面获取并遵守其许可；本指南不重新分发模型。</p>
 <h2>做好后是什么样</h2>
-<p>屏幕显示时间和主题画面，开发板连接家里的 Wi-Fi。你可以在网页预览或制作图片主题。<strong>目前制作网页和设备服务仍是个人实验版</strong>：网页能预览、下载主题文件，也能切换服务里已经登记的主题；下载的新主题还不会自动上传或应用。个人部署的网页受账号和口令保护，连接的是一台固定时钟，不能直接供其他人绑定自己的设备。</p>
+<p>先让屏幕显示时间，再从<a href="/collection">时光画集</a>挑选风格。在<a href="/control#gallery">控制台的表盘页</a>连接自己的时钟后，就能切换已安装的表盘。</p>
 <p>预计流程：准备材料 → 核对接口 → 断电接线 → 刷固件和配网 → 安全点亮 → 装外壳 → 制作或选择主题。动手前先看一遍原作者视频，再按手中实物和固件核对。</p>
-<h2>1. 准备材料和工具</h2>
+<h2 id="step1">1. 准备材料和工具</h2>
 <table>
 <thead>
 <tr>
@@ -21,16 +22,16 @@
 <td>64×64、P2.5、HUB75/HUB75E、5V；向卖家确认扫描方式、输入接口丝印、电源接口和安装孔位。P2.5 指相邻灯珠中心距 2.5 mm，显示区约 160×160 mm。</td>
 </tr>
 <tr>
-<td>ESP32 开发板</td>
-<td>参考 ESP32-WROOM-32、带 USB 转串口芯片（如 CH340）的开发板；先确认板上 GPIO 标记和实际引脚位置。</td>
+<td>开发板</td>
+<td>两种方案只买一种。A 选带 USB 转串口和完整 GPIO 排针的 ESP32-WROOM-32 4 MB 开发板。B 认准微雪 ESP32-S3-RGB-Matrix N32R16V。</td>
 </tr>
 <tr>
-<td>屏幕电源</td>
-<td>根据<strong>具体屏幕</strong>的 5V 电压和电流要求选有余量的电源与线材。参考作品提出 5V/3A 或更大；现用设备电源标称 5V/5A，额定值不代表屏幕实测耗电。</td>
+<td>电源</td>
+<td>按屏幕最大电流和板卡要求选电源与线材。A 另备屏幕用 5V 电源。B 需核对 Type-C 电源的 5V 输出、线材及驱动板供电能力。</td>
 </tr>
 <tr>
 <td>数据线及连接件</td>
-<td>HUB75 排线或可靠的逐线连接件，以及屏幕电源线；确认连接器方向、电流额定值和极性。</td>
+<td>A 备 HUB75 转接线或逐线连接件。B 备 16 针 HUB75 排线。两种方案都要与屏幕插座匹配的电源线。</td>
 </tr>
 <tr>
 <td>外壳和紧固件</td>
@@ -47,15 +48,23 @@
 </tbody>
 </table>
 <p><strong>先检查：</strong>屏幕输入端标有 <code>R1/G1/B1</code>、<code>A/B/C/D/E</code>、<code>CLK/LAT/OE</code> 等信号，电源端有 <code>VCC</code> 和 <code>GND</code> 标记。如果没有 <code>E</code>、丝印或电压不一致，请先找卖家确认，暂不要照搬本指南。屏幕显示区尺寸不等于外壳总尺寸。</p>
-<h2>2. 认识两组连接</h2>
-<p>屏幕有两条不同用途的连接：</p>
-<ol>
-<li><strong>数据连接</strong>：屏幕的 HUB75 输入接口连接 ESP32 的 GPIO（可编程引脚），传输画面和控制信号。认准 <code>IN</code> 或输入方向，不要接到 <code>OUT</code>。</li>
-<li><strong>电源连接</strong>：适合屏幕的 5V 电源通过额定合适的独立电源支路接屏幕 <code>VCC</code> 和 <code>GND</code>。ESP32 也需适合它的稳定供电；信号线路两端要共地。</li>
-</ol>
-<p>屏幕的工作电流<strong>不能经 ESP32 的 USB 插座、GPIO、细排针或无额定值的面包板转供</strong>。不要把 9V、12V 或其他高电压直接接到 5V 屏幕。USB 数据线和外部电源同时连接前，必须确认开发板的供电路径和防反灌方式；不清楚时，先请熟悉电路的人核对，别直接把两个电源并在一起。</p>
-<h2>3. 断电核对并连接数据线</h2>
-<p>拔掉 USB 和屏幕电源，再接线。以下是本项目现有设备的接线记录，供逐项对照，不是所有 HUB75 屏幕的通用线序。其中 E 线已由设备使用者确认，其余线路仍需逐项核对：</p>
+<h2 id="step2">2. 按开发板接线</h2>
+<p>先断开电脑 USB、充电器和屏幕电源。找到屏幕背面的 HUB75 输入端 <code>IN</code> 和独立的电源插座 <code>VCC / GND</code>。两个插座都要接，<code>OUT</code> 留空。</p>
+<h3 id="wroom">A · 普通 ESP32 小板</h3>
+<p><strong>认板</strong>　若愚工作室的材料清单只写了 ESP32。可对照<a href="https://docs.espressif.com/projects/esp-dev-kits/zh_CN/latest/esp32/esp32-devkitc/user_guide.html">乐鑫 ESP32-DevKitC V4 的板照与引脚图</a>，选购前确认模组型号、4 MB Flash 和 GPIO16、17 等引脚可用。该板仅作选型参考，原作具体板号未确认。</p>
+<p><strong>信号</strong>　开发板 GPIO → 逐线转接 → 屏幕 HUB75 IN。按第 3 节逐根核对，包括共地线。不要按排针顺序一一对接。</p>
+<p><strong>供电</strong>　独立 5V 电源 → 屏幕 VCC / GND。小板按自身说明单独供电，小板 GND 与屏幕 GND 相连。原作建议 5V/3A 起，若屏幕要求 4A，3A 就不够。不要从普通开发板的 USB 口、细排针或面包板给屏幕供电。DevKitC V4 的 USB、5V 和 3V3 供电方式只能选一种。</p>
+<p><strong>烧录选项</strong>　ESP32-WROOM-32 · 4 MB 开发板。确认型号及引脚一致后再继续。</p>
+<h3 id="matrix">B · 微雪 HUB75 驱动板</h3>
+<p><strong>认板</strong>　核对<a href="https://www.waveshare.com/esp32-s3-rgb-matrix.htm">微雪板卡实物图与接口</a>。完整型号为 ESP32-S3-RGB-Matrix，32 MB Flash、16 MB PSRAM。普通 S3 开发板及名称相似的 ESP32-S3-Matrix 不可套用。装壳前量好板厚、插头和排线弯折空间。</p>
+<p><strong>信号</strong>　驱动板 HUB75 → 16 针排线 → 屏幕 IN。对齐两端的 1 脚标记，避免反插或错位。板上已经布好信号线，跳过第 3 节的 GPIO 表。</p>
+<p><strong>供电</strong>　符合板卡要求的充电器 → 板上 Type-C 供电口 → 板上 5V 输出 → 配套屏幕电源线 → 屏幕 VCC / GND。单屏负载在供电能力内时，一个充电器即可。只接排线不会给屏幕供电。按<a href="https://docs.waveshare.net/ESP32-S3-RGB-Matrix/Instructions-For-Use/">微雪使用说明</a>核对接口，别只看充电器总瓦数。无法确认电流余量时先联系厂商。</p>
+<p><strong>烧录选项</strong>　微雪 ESP32-S3-RGB-Matrix · N32R16V。板载 E 信号为 GPIO9，无需手接。完成下方检查后直接去第 4 节。</p>
+<h3 id="power-check">两条路线都要检查</h3>
+<p>确认 5V 和 GND 极性、共地和插头方向。不要向 5V 屏幕输入 9V 或 12V，也不要把板载 5V 输出与另一电源并接到屏幕。烧录前先断电，断开屏幕和外部供电，只用电脑数据线连接开发板的下载口。烧录后拔掉电脑 USB，再断电复接屏幕。</p>
+<p><a href="#step3">A · 查看引脚表 ↓</a>　<a href="#step4">B · 前往烧录步骤 ↓</a></p>
+<h2 id="step3">3. 仅方案 A · 断电核对 GPIO</h2>
+<p>下表记录普通 ESP32 小板的接线。请对照手中板子的 GPIO 编号和所选固件逐项确认。微雪 S3 请跳过此表。</p>
 <table>
 <thead>
 <tr>
@@ -117,12 +126,12 @@
 </tbody>
 </table>
 <blockquote>
-<p><strong>E 线说明：</strong>设备使用者已确认，这台时钟的 <code>E</code> 接 GPIO18；此前记录的 GPIO32 已更正。其他设备不一定相同，接入电源前必须检查屏幕输入端丝印、开发板引脚和将要刷入的固件配置，确认三者一致；不要凭排线颜色、插头外形或这张表盲接。</p>
+<p><strong>E 线说明：</strong>设备使用者已确认，方案 A 参考小板的 <code>E</code> 接 GPIO18；此前记录的 GPIO32 已更正。其他设备不一定相同，接入电源前必须检查屏幕输入端丝印、开发板引脚和将要刷入的固件配置，确认三者一致；不要凭排线颜色、插头外形或这张表盲接。</p>
 </blockquote>
 <p>排线可能翻转，颜色顺序也可能不同。逐根沿着屏幕<strong>输入端丝印</strong>核对信号到 ESP32 对应 GPIO，并记录照片。信号接口的 GND 和屏幕电源负极需要与 ESP32 共地；屏幕电源正负极应按屏幕电源接口的丝印核对，不能按线色猜测。</p>
 <p><strong>检查通过：</strong>所有连接牢固；GPIO 与固件配置逐项一致；供电正负极已核对；用万用表确认 5V 与 GND 没有意外短接。若不确定测试结果，先请有经验的人检查。</p>
-<h2>4. 用电脑刷入 Clockwise</h2>
-<p>这是给<strong>新设备</strong>的官方网页刷机流程；已有时钟刷机会覆盖原固件，先确认已有固件和设置的备份与恢复方式。不要把 USB 连接电脑与屏幕外部供电同时接入视为必然安全：先按上一步确认电源路径。</p>
+<h2 id="step4">4. 用电脑刷入 Clockwise</h2>
+<p>使用本站的 <a href="/flash/">固件烧录工具 ↗</a> 前，请确认开发板与候选镜像完全匹配。本站提供的是 1.4.4 测试版首刷镜像，不含迷你时光 2.0 的家庭语音配置。方案 B 请使用匹配的微雪镜像，到第 5 节继续。下方的官方通用流程仅供方案 A 在确认兼容后参考。</p><p>这是给<strong>新设备</strong>的官方网页刷机流程；已有时钟刷机会覆盖原固件，先确认已有固件和设置的备份与恢复方式。不要把 USB 连接电脑与屏幕外部供电同时接入视为必然安全：先按上一步确认电源路径。</p>
 <ol>
 <li>在电脑的 Chrome 或 Edge 打开 <a href="https://clockwise.page/">Clockwise 网页刷机工具</a>。</li>
 <li>在钟面选项中选择 <strong>Canvas</strong>。Canvas 可以按 JSON 定义渲染主题。</li>
@@ -132,7 +141,7 @@
 </ol>
 <p>步骤和截图可对照 <a href="https://github.com/jnthas/clockwise/wiki/%F0%9F%92%BE-Flashing-the-Firmware">Clockwise 官方刷机指南</a>。不同版本页面文字可能变化，以页面提示为准。官方 Canvas 固件与我们个人设备使用的定制固件不同；<strong>防闪烁补丁、细线条等宽数字和个人主题服务不保证在官网版本中自带</strong>。</p>
 <p><strong>检查通过：</strong>网页报告安装成功，设备连上 Wi-Fi，能够打开它的设置页面。此时说明开发板和网络已工作，并不证明屏幕接线正确。</p>
-<h2>5. 首次点亮与安装外壳</h2>
+<h2 id="step5">5. 首次点亮与安装外壳</h2>
 <ol>
 <li>断开所有电源，再次确认屏幕供电、电源极性、共地、GPIO 与固件设置一致。按所选开发板的已核实供电方案连接；不要让屏幕负载流过电脑 USB。</li>
 <li>将亮度设为较低水平后，再按屏幕及电源说明接通电源。观察是否稳定启动、显示完整画面。</li>
@@ -140,18 +149,10 @@
 <li>确认显示和供电稳定后断电，试装外壳，检查屏幕孔位、螺丝长度、导线是否受挤压；按原模型说明固定屏幕、背部收线及支架。避免金属件接触电路。</li>
 </ol>
 <p><strong>检查通过：</strong>画面颜色、方向和显示区域正确，时间能更新，外壳没有挤压导线或阻挡必要散热。外壳外观和支架尺寸应以实际模型与屏幕尺寸为准。</p>
-<h2>6. 预览、制作和切换主题</h2>
-<p>主题是描述画面和时间的 Canvas JSON 文件；<strong>下载主题不等于已经传到时钟</strong>。</p>
-<h3>使用已登记的主题</h3>
-<p>个人实验版网页连接现有服务后，可以输入访问口令、读取已登记的主题、在模拟时钟中预览，并请求切换。操作成功的提示代表服务确认了配置和重启请求；还要观察实体屏幕，才能确认画面实际显示。</p>
-<h3>使用自己的图片</h3>
-<ol>
-<li>在主题制作网页选择照片或插画，调整缩放、左右和上下位置。</li>
-<li>在 64×64 点阵和可旋转的模拟时钟中检查人物、颜色及时间可读性。预览是模拟效果，屏幕颜色、亮度和动画表现可能不同。</li>
-<li>下载 Canvas JSON 文件。当前图片处理在浏览器本地进行，并不会自动上传原图；网页暂不提供 AI 生图。</li>
-<li><strong>当前限制：</strong>新 JSON 需要管理员将文件安装到 Canvas 主题服务并登记允许访问的文件名；之后才能在设备中选择。普通用户自助上传和应用尚未实现，个人网站也不是其他人可直接绑定时钟的公共服务。</li>
-</ol>
-<h2>常见问题</h2>
+<h2 id="step6">6. 选择表盘与使用照片</h2>
+<p>打开<a href="/control#gallery">控制台 → 表盘</a>。体验模式只在浏览器预览，连接时钟后会显示服务中可用的表盘。选择一款，点击“应用表盘”，等待设备回读确认。</p>
+<p>选择“照片表盘”，在本地裁切照片、调整时间底色。连接后保存到表盘库，再单独确认是否应用。仅上传转换后的像素图，原图不上传。请先确认服务配置了共享目录。</p>
+<h2 id="faq">常见问题</h2>
 <table>
 <thead>
 <tr>
@@ -186,7 +187,7 @@
 </tr>
 <tr>
 <td>下载主题后时钟没变化</td>
-<td>下载只是保存文件；目前还需管理员把主题安装并登记到服务，再选择应用。</td>
+<td>下载只会保存文件。请先把主题安装到 Canvas 共享目录，再从控制台选用。</td>
 </tr>
 </tbody>
 </table>
@@ -196,4 +197,9 @@
 <li>固定推荐的屏幕型号、安装孔距、开发板版本、可靠的电源与连接器方案，以及实际负载和温升。</li>
 <li>普通用户可复用的个人服务部署、主题上传和应用流程；包括官网 Canvas 与定制固件的版本匹配和恢复方式。</li>
 <li>补充清晰的接口方向图、逐步组装照片，以及按本指南从购买到实机显示的一次完整复刻验证。</li>
-</ul></div></article></section><footer><span>✳ &nbsp;让每一刻，都有喜欢的样子。</span><a class="guide-link" href="/">返回主题制作 ↗</a></footer></main></div></body></html>
+</ul></article></div></main><aside class="credits" aria-label="特别鸣谢">
+  <strong>特别鸣谢</strong>
+  <div>感谢 <a href="https://makerworld.com.cn/zh/models/849189-ma-li-ao-xiang-su-hua-zhong-biao#profileId-837163" target="_blank" rel="noopener noreferrer">若愚工作室</a> 分享<a href="https://makerworld.com.cn/zh/models/849189-ma-li-ao-xiang-su-hua-zhong-biao#profileId-837163" target="_blank" rel="noopener noreferrer">《马里奥像素画钟表》</a>的 3D 打印相框、背部线缆收纳设计和<a href="https://b23.tv/31JPa7O" target="_blank" rel="noopener noreferrer">安装教程</a>。</div>
+  <div>感谢 Jonathas Amaral Barbosa（<a href="https://github.com/jnthas" target="_blank" rel="noopener noreferrer">@jnthas</a>）和所有贡献者。迷你时光基于他们共同开发的开源项目 <a href="https://github.com/jnthas/clockwise" target="_blank" rel="noopener noreferrer">Clockwise</a> 构建。</div>
+  <a href="/guide.html">从零制作指南 ↗</a>
+</aside></body></html>

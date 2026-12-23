@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Preferences.h>
+#include "CWNightSchedule.h"
 
 #ifndef CW_PREF_DB_NAME
     #define CW_PREF_DB_NAME "clockwise"
@@ -19,6 +20,7 @@ struct ClockwiseParams
     const char* const PREF_SPEAKER_VOLUME = "speakerVolume";
     static constexpr uint8_t defaultSpeakerVolume = 90;
     uint8_t speakerVolume = defaultSpeakerVolume;
+    String themeManager;
 #endif
     const char* const PREF_DISPLAY_ABC_MIN = "autoBrightMin";
     const char* const PREF_DISPLAY_ABC_MAX = "autoBrightMax";
@@ -41,6 +43,8 @@ struct ClockwiseParams
     bool swapBlueRed;
     bool use24hFormat;
     uint8_t displayBright;
+    CWNightSchedule night;
+    bool nightActive = false;
     uint16_t autoBrightMin;
     uint16_t autoBrightMax;
     uint8_t ldrPin;
@@ -71,25 +75,52 @@ struct ClockwiseParams
    
     bool saveDisplayBrightness(uint8_t level)
     {
-        if (preferences.putUInt(PREF_DISPLAY_BRIGHT, level) != sizeof(uint32_t))
+        if (preferences.putUInt(PREF_DISPLAY_BRIGHT, level) != sizeof(uint32_t) ||
+            preferences.getUInt(PREF_DISPLAY_BRIGHT, 256) != level)
             return false;
         displayBright = level;
         return true;
     }
 
+    bool saveNight(const CWNightSchedule& schedule)
+    {
+        if (!schedule.valid())
+            return false;
+        const uint32_t value = schedule.encode();
+        if (preferences.putUInt("nightSchedule", value) != sizeof(value) ||
+            preferences.getUInt("nightSchedule", ~value) != value)
+            return false;
+        night = schedule;
+        return true;
+    }
+
+    uint8_t displayLevel() const { return nightActive ? min(displayBright, night.brightness) : displayBright; }
+
     bool saveCanvasFile(const char* theme)
     {
         const String next(theme);
-        if (!next.length() || preferences.putString(PREF_CANVAS_FILE, next) != next.length())
+        if (!next.length() || preferences.putString(PREF_CANVAS_FILE, next) != next.length() ||
+            preferences.getString(PREF_CANVAS_FILE) != next)
             return false;
         canvasFile = next;
         return true;
     }
 
 #ifdef CW_FACTORY_WAKE
+    bool saveThemeManager(const char* url)
+    {
+        preferences.putString("themeManager", url);
+        const String actual = preferences.getString("themeManager", "\x01");
+        if (actual != url)
+            return false;
+        themeManager = actual;
+        return true;
+    }
+
     bool saveSpeakerVolume(uint8_t level)
     {
-        if (preferences.putUInt(PREF_SPEAKER_VOLUME, level) != sizeof(uint32_t))
+        if (preferences.putUInt(PREF_SPEAKER_VOLUME, level) != sizeof(uint32_t) ||
+            preferences.getUInt(PREF_SPEAKER_VOLUME, 101) != level)
             return false;
         speakerVolume = level;
         return true;
@@ -126,9 +157,11 @@ struct ClockwiseParams
         swapBlueRed = preferences.getBool(PREF_SWAP_BLUE_RED, false);
         use24hFormat = preferences.getBool(PREF_USE_24H_FORMAT, true);
         displayBright = preferences.getUInt(PREF_DISPLAY_BRIGHT, 32);
+        night = CWNightSchedule::decode(preferences.getUInt("nightSchedule", CWNightSchedule{}.encode()));
 #ifdef CW_FACTORY_WAKE
         const auto savedVolume = preferences.getUInt(PREF_SPEAKER_VOLUME, defaultSpeakerVolume);
         speakerVolume = savedVolume <= 100 ? savedVolume : defaultSpeakerVolume;
+        themeManager = preferences.getString("themeManager");
 #endif
         autoBrightMin = preferences.getUInt(PREF_DISPLAY_ABC_MIN, 0);
         autoBrightMax = preferences.getUInt(PREF_DISPLAY_ABC_MAX, 0);

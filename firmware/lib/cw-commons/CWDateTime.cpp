@@ -1,5 +1,6 @@
 #include "CWDateTime.h"
 #include "CWPreferences.h"
+#include <sys/time.h>
 
 namespace
 {
@@ -9,7 +10,6 @@ namespace
 void CWDateTime::begin(const char *timeZone, bool use24format, const char *ntpServer = NTP_SERVER, const char *posixTZ = "")
 {
   Serial.printf("[Time] NTP Server: %s, Timezone: %s\n", ntpServer, timeZone);
-  ezt::setServer(String(ntpServer));
   timezoneLookupPending = false;
 
   if (strlen(posixTZ) > 1) {
@@ -27,9 +27,9 @@ void CWDateTime::begin(const char *timeZone, bool use24format, const char *ntpSe
       myTZ.setPosix(params->cachedPosix.c_str());
     }
 
-    // 2. Attempt remote lookup with retries
+    // Reuse the last known zone before attempting any network lookup.
     bool success = false;
-    for (int attempt = 1; attempt <= 3; attempt++) {
+    for (int attempt = 1; !hasValidCache && attempt <= 3; attempt++) {
       if (myTZ.setLocation(timeZone)) {
         success = true;
         break;
@@ -62,13 +62,21 @@ void CWDateTime::begin(const char *timeZone, bool use24format, const char *ntpSe
   }
 
   this->use24hFormat = use24format;
+#ifdef CW_S3_PROTOTYPE
+  // SNTP runs on lwIP's timers. DNS and NTP waits cannot hold the alarm loop.
+  configTime(0, 0, ntpServer);
+#else
+  ezt::setServer(String(ntpServer));
   ezt::updateNTP();
   waitForSync(10);
+#endif
+  configured = true;
 }
 
 void CWDateTime::update()
 {
-  if (!timezoneLookupPending || static_cast<int32_t>(millis() - nextTimezoneLookupMillis) < 0)
+  if (!timezoneLookupPending || WiFi.status() != WL_CONNECTED ||
+      static_cast<int32_t>(millis() - nextTimezoneLookupMillis) < 0)
     return;
 
   nextTimezoneLookupMillis = millis() + TIMEZONE_LOOKUP_RETRY_INTERVAL_MS;
@@ -92,12 +100,38 @@ void CWDateTime::update()
   Serial.println("[Time] Saved resolved POSIX to NVS cache.");
 }
 
+bool CWDateTime::hasValidSystemTime()
+{
+  const auto now = time(nullptr);
+  return now >= 946684800 && now < 4102444800LL;
+}
+
+bool CWDateTime::hasLocalTime()
+{
+  if (!configured || timezoneLookupPending)
+    return false;
+#ifdef CW_S3_PROTOTYPE
+  return hasValidSystemTime();
+#else
+  return ezt::timeStatus() != timeNotSet;
+#endif
+}
+
+time_t CWDateTime::localTime()
+{
+#ifdef CW_S3_PROTOTYPE
+  return myTZ.tzTime(time(nullptr), UTC_TIME);
+#else
+  return myTZ.now();
+#endif
+}
+
 uint32_t CWDateTime::getAlarmTime(uint8_t& weekday, uint16_t& minute)
 {
-  if (timezoneLookupPending || ezt::timeStatus() == timeNotSet)
+  if (!hasLocalTime())
     return 0;
   tmElements_t local;
-  ezt::breakTime(myTZ.now(), local);
+  ezt::breakTime(localTime(), local);
   weekday = local.Wday;
   minute = local.Hour * 60 + local.Minute;
   return (1970UL + local.Year) * 10000 + local.Month * 100 + local.Day;
@@ -105,69 +139,79 @@ uint32_t CWDateTime::getAlarmTime(uint8_t& weekday, uint16_t& minute)
 
 String CWDateTime::getFormattedTime()
 {
-  return myTZ.dateTime();
+  return hasLocalTime() ? getFormattedTime(DEFAULT_TIMEFORMAT) : String("--:--");
 }
 
 String CWDateTime::getFormattedTime(const char *format)
 {
+#ifdef CW_S3_PROTOTYPE
+  return myTZ.dateTime(time(nullptr), UTC_TIME, format);
+#else
   return myTZ.dateTime(format);
+#endif
 }
 
 char *CWDateTime::getHour(const char *format)
 {
   static char buffer[3] = {'\0'};
-  strncpy(buffer, myTZ.dateTime((use24hFormat ? "H" : "h")).c_str(), sizeof(buffer));
+  strncpy(buffer, getFormattedTime(use24hFormat ? "H" : "h").c_str(), sizeof(buffer));
   return buffer;
 }
 
 char *CWDateTime::getMinute(const char *format)
 {
   static char buffer[3] = {'\0'};
-  strncpy(buffer, myTZ.dateTime("i").c_str(), sizeof(buffer));
+  strncpy(buffer, getFormattedTime("i").c_str(), sizeof(buffer));
   return buffer;
 }
 
 int CWDateTime::getHour()
 {
-  return myTZ.dateTime((use24hFormat ? "H" : "h")).toInt();
+  return getFormattedTime(use24hFormat ? "H" : "h").toInt();
 }
 
 int CWDateTime::getMinute()
 {
-  return myTZ.dateTime("i").toInt();
+  return getFormattedTime("i").toInt();
 }
 
 int CWDateTime::getSecond()
 {
-  return myTZ.dateTime("s").toInt();
+  return getFormattedTime("s").toInt();
 }
 
 uint32_t CWDateTime::getLocalSeconds()
 {
-  return myTZ.now() % 86400UL;
+  return localTime() % 86400UL;
 }
 
 int CWDateTime::getDay() 
 {
-  return myTZ.dateTime("d").toInt();
+  return getFormattedTime("d").toInt();
 }
 int CWDateTime::getMonth()
 {
-  return myTZ.dateTime("m").toInt();
+  return getFormattedTime("m").toInt();
 }
 int CWDateTime::getWeekday() 
 {
-  return myTZ.dateTime("w").toInt()-1;
+  return getFormattedTime("w").toInt()-1;
 }
 
 long CWDateTime::getMilliseconds() 
 {
+#ifdef CW_S3_PROTOTYPE
+  timeval instant;
+  gettimeofday(&instant, nullptr);
+  return instant.tv_usec / 1000;
+#else
   return myTZ.ms(TIME_NOW);
+#endif
 }
 
 bool CWDateTime::isAM() 
 {
-  return myTZ.isAM();
+  return getFormattedTime("a") == "am";
 }
 
 bool CWDateTime::is24hFormat() 

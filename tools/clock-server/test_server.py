@@ -5,6 +5,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 from server import Clock, Config, Server
 
 TOKEN = 'a' * 40
@@ -45,7 +46,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.request('POST','/api/switch','{"theme":"valid"}',token='bad')[0],401)
         self.assertEqual(self.clock.calls, [])
     def test_only_explicit_static_assets_are_public(self):
-        for path in ('/', '/index.html', '/guide.html', '/app.js', '/style.css', '/font.js', '/big-font.js'):
+        for path in ('/', '/control', '/maker', '/mini.css', '/mini.js', '/index.html', '/guide.html', '/app.js', '/style.css', '/font.js', '/big-font.js'):
             conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=3)
             conn.request('GET', path)
             response = conn.getresponse()
@@ -54,6 +55,32 @@ class Tests(unittest.TestCase):
             response.read(); conn.close()
         for path in ('/README.md', '/server.py', '/../../etc/passwd', '/api/themes'):
             self.assertEqual(self.request('GET', path, token=None)[0], 401)
+    def test_mobile_controls_are_authenticated_and_scoped(self):
+        self.clock.control = Mock(return_value={'brightness': 24})
+        for path in ['/api/mini-time', '/api/alarms']:
+            self.assertEqual(self.request('GET', path, token=None)[0], 401)
+            self.assertEqual(self.request('POST', path, '{}', token='bad')[0], 401)
+        for data in [{'brightness': True}, {'volume': 101}, {'themeManager': 'http://other'},
+                     {'brightness': 10, 'volume': 2}, {'night': {'enabled': True, 'start': 1, 'end': 1, 'brightness': 2}}]:
+            self.assertEqual(self.request('POST', '/api/mini-time', json.dumps(data))[0], 400)
+        self.clock.control.assert_not_called()
+        self.assertEqual(self.request('POST', '/api/mini-time', '{"brightness":24}'), (200, {'brightness': 24}))
+        self.clock.control.assert_called_once_with('/api/mini-time', {'brightness': 24})
+
+    def test_mobile_alarm_revision_and_readback(self):
+        data = dict(slot=0, enabled=True, minute=480, repeat=1, firstDate=0, seconds=30)
+        self.assertEqual(self.request('POST', '/api/alarms', json.dumps(data))[0], 400)
+        data['revision'] = 7
+        clock = Clock(self.cfg)
+        with patch.object(clock, '_runtime_request', side_effect=[{}, {'alarms': [dict(data, revision=8)]}]):
+            self.assertEqual(clock.control('/api/alarms', data)['alarms'][0]['revision'], 8)
+        with patch.object(clock, '_runtime_request', side_effect=[{}, {'alarms': [data]}]):
+            with self.assertRaises(RuntimeError):
+                clock.control('/api/alarms', data)
+        with patch.object(clock, '_runtime_request', side_effect=[{}, {'volume': 50}]):
+            with self.assertRaises(RuntimeError):
+                clock.control('/api/mini-time', {'volume': 51})
+
     def test_listing_and_authenticated_theme_file(self):
         self.assertEqual(self.request('GET','/api/themes')[1]['themes'][0]['id'],'valid')
         self.assertEqual(self.request('GET','/api/themes/valid/file'), (200, {'setup':[]}))
@@ -95,7 +122,8 @@ class Tests(unittest.TestCase):
             return 200, {'X-canvasFile':'valid'}
         clock._request = request
         result = clock.switch('valid')
-        self.assertEqual(calls, [('/set?canvasFile=valid', True), ('/get', False), ('/restart', True)])
+        self.assertEqual(calls, [('/get', False), ('/set?canvasFile=valid', True),
+                                ('/get', False), ('/restart', True)])
         self.assertFalse(result['displayConfirmed'])
     def test_failed_readback_does_not_restart(self):
         clock = Clock(self.cfg)
@@ -105,6 +133,39 @@ class Tests(unittest.TestCase):
             return 200, {'X-canvasFile':'original'}
         clock._request = request
         with self.assertRaises(RuntimeError): clock.switch('valid')
-        self.assertEqual(calls, ['/set?canvasFile=valid', '/get'])
+        self.assertEqual(calls, ['/get', '/set?canvasFile=valid', '/get'])
+
+    def test_runtime_switch_waits_for_device_and_never_restarts(self):
+        clock = Clock(self.cfg)
+        clock._request = Mock(return_value=(204, {'X-CW_THEME_RUNTIME': '1'}))
+        with patch('server.time.sleep'), patch.object(clock, '_runtime_request', side_effect=[
+            {'id': 12}, {'state': 'loading', 'theme': 'original'},
+            {'state': 'applied', 'theme': 'valid'},
+        ]) as runtime:
+            result = clock.switch('valid')
+        self.assertTrue(result['displayConfirmed'])
+        self.assertFalse(result['restartRequested'])
+        clock._request.assert_called_once_with('/get')
+        self.assertEqual(runtime.call_args.args, ('/api/theme?id=12',))
+
+    def test_runtime_theme_failure_or_wrong_theme_does_not_fall_back_to_restart(self):
+        clock = Clock(self.cfg)
+        for outcome in ({'state': 'failed', 'theme': 'original'},
+                        {'state': 'applied', 'theme': 'original'}):
+            with self.subTest(outcome=outcome):
+                clock._request = Mock(return_value=(204, {'X-CW_THEME_RUNTIME': '1'}))
+                with patch.object(clock, '_runtime_request', side_effect=[{'id': 12}, outcome]):
+                    with self.assertRaises(RuntimeError):
+                        clock.switch('valid')
+                clock._request.assert_called_once_with('/get')
+
+    def test_runtime_timeout_does_not_write_legacy_settings(self):
+        clock = Clock(self.cfg)
+        clock._request = Mock(return_value=(204, {'X-CW_THEME_RUNTIME': '1'}))
+        with patch('server.time.monotonic', side_effect=[0, 1, 9]), patch('server.time.sleep'), \
+                patch.object(clock, '_runtime_request', side_effect=[{'id': 12}, {'state': 'loading'}]):
+            with self.assertRaisesRegex(RuntimeError, '超时'):
+                clock.switch('valid')
+        clock._request.assert_called_once_with('/get')
 
 if __name__ == '__main__': unittest.main()

@@ -1,6 +1,6 @@
-# Clockwise 主题管理 API（实验版）
+# 迷你时光网页与控制 API
 
-这是独立服务，运行在与时钟同一局域网的 NAS 上。它只读取已存在且手工配置的主题，代理切换时钟；不会上传主题或配置域名。当前未部署、未连接实际设备验证。默认仅监听 `127.0.0.1`，通过同一服务提供网页和 API。
+服务提供迷你时光首页、[时光画集与原作者致谢](../../docs/mini-time-collection.md)、制作指南、USB 烧录和手机控制台。默认仅监听 127.0.0.1。首页和体验模式无需设备，操作实机需使用本服务的访问口令。
 
 ```sh
 export CLOCK_TOKEN='替换为至少32位随机字符串'
@@ -12,7 +12,16 @@ export CLOCK_DEVICE_URL='http://192.168.1.100'
 python3 tools/clock-server/server.py
 ```
 
-打开 `http://127.0.0.1:8787/`。前端只公开明确列出的 `index.html`、`app.js`、`style.css`、`font.js` 和 `big-font.js`；主题 JSON 只能经认证的 API 获取。复制到 NAS 时必须同时提供 `theme-maker` 目录，或通过 `CLOCK_WEB_DIR` 指向它。
+打开 `http://127.0.0.1:8787/` 预览首页。通过顶部导航进入画集 `/collection`、指南 `/guide.html`、烧录 `/flash/` 或控制台 `/control`。控制台默认使用示例数据，选择“连接时钟”后读入实机数据。断开或刷新后清除本页口令。旧地址 `/maker` 和 `/index.html` 统一进入 `/control#gallery`。
+
+部署时同步更新 server.py、custom_themes.py 与整个 [theme-maker 目录](../theme-maker/README.md)，保留 site.js、mini.css、app.js、guide.html 和 flash/ 等资源的相对路径。USB 镜像需单独准备并校验。
+
+控制台要求支持运行时主题、设置与闹钟接口的微雪 S3 固件。表盘时间使用浏览器时间模拟，预览只绘制静态图层。设置按字段保存，亮度和音量分开请求。闹钟每次保存必须提供上次读到的槽位版本，冲突返回 409，需刷新核对后再操作。设备写入后会重新读取并核对，确认失败时请先刷新，避免重复操作。
+
+- `GET /api/mini-time` 读取当前表盘、下一次闹钟、时钟校时及语音状态。POST 仅允许一次提交 brightness、volume 或 night 其中一项。
+- `GET /api/alarms` 读取四槽。POST 提交 slot、revision、enabled、minute、repeat、seconds、firstDate，成功后返回最新槽位。
+- 自定义表盘使用 `CLOCK_CUSTOM_DIR` 指向 Canvas 共享目录，`CLOCK_CANVAS_ORIGIN` 指向其 HTTPS 源站。两个目录未共享时，本机临时发布的图片不会自动送到 NAS。
+- 从仓库根目录执行 `python tools/theme-maker/test_control.py` 验证控制台，依赖 Playwright 和 Chromium，可用 MINI_TIME_BROWSER 指定 Chrome。
 
 先确认主题 JSON 实际位于 `CLOCK_THEME_DIR`，且 ID 同时在原有 Canvas 服务允许列表中。白名单必须由管理员维护；禁止把不受信任的文件放进该目录。设备目标是固定的，API 不接受客户端指定地址。运行服务的用户必须能够访问主题文件和时钟。
 

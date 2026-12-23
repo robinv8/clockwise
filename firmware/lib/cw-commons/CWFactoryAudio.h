@@ -193,7 +193,19 @@ void setVoicePlaying(bool on)
 
 bool applySpeakerVolume(uint8_t level)
 {
-  return !voicePlaying || (playbackReady && esp_codec_dev_set_out_vol(speaker, level) == ESP_CODEC_DEV_OK);
+  return !voicePlaying || playing || (playbackReady && esp_codec_dev_set_out_vol(speaker, level) == ESP_CODEC_DEV_OK);
+}
+
+bool saveVoiceVolume(uint8_t level)
+{
+  auto* params = ClockwiseParams::getInstance();
+  const uint8_t previous = params->speakerVolume;
+  if (!playbackReady || !applySpeakerVolume(level))
+    return false;
+  if (previous == level || params->saveSpeakerVolume(level))
+    return true;
+  applySpeakerVolume(previous);
+  return false;
 }
 
 void update()

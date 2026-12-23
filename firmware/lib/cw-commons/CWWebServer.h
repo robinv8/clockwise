@@ -9,6 +9,8 @@
 #include "CWAlarmWeb.h"
 #ifdef CW_FACTORY_WAKE
 #include "CWFactoryAudio.h"
+#include "CWThemeSwitch.h"
+#include "CWMiniTimePage.h"
 #endif
 #if defined(CW_S3_PROTOTYPE) && !defined(CW_CLOUD_VOICE)
 #include "CWVoiceAudio.h"
@@ -25,6 +27,10 @@ struct ClockwiseWebServer
   HttpRequestSession<WiFiClient> session;
   const char* HEADER_TEMPLATE_D = "X-%s: %d\r\n";
   const char* HEADER_TEMPLATE_S = "X-%s: %s\r\n";
+#ifdef CW_FACTORY_WAKE
+  void (*applyDisplayLevel)(uint8_t) = nullptr;
+  bool (*voiceConnected)() = nullptr;
+#endif
 
 #ifndef MCP_MAX_BODY
   #define MCP_MAX_BODY 2048
@@ -101,6 +107,19 @@ struct ClockwiseWebServer
 #endif
       String body(request.request().c_str() + request.headerEnd());
       const bool keepAlive = method == "POST" && path == "/mcp" && persistent;
+#ifdef CW_FACTORY_WAKE
+      if (path == "/api/mini-time" || path == "/api/theme")
+      {
+        if (method == "POST" && (request.request().find('\0') != std::string::npos ||
+            headers.indexOf("\r\nx-clockwise-control: 1\r\n") < 0))
+          alarmHttpStatus(client, "403 Forbidden", false);
+        else if (path == "/api/mini-time")
+          miniTimeRequest(client, method, body);
+        else
+          themeRequest(client, method, key, value, body);
+        return false;
+      }
+#endif
       if (method == "GET" && path == "/api/alarms")
       {
         alarmHttpGet(client, persistent);
@@ -126,7 +145,15 @@ struct ClockwiseWebServer
 
   void processRequest(WiFiClient client, String method, String path, String key, String value, String body, bool keepAlive)
   {
-    if (method == "GET" && path == "/") {
+#ifdef CW_FACTORY_WAKE
+    if (method == "GET" && (path == "/" || path == "/themes"))
+    {
+      client.print("HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n");
+      client.print(MINI_TIME_PAGE);
+      return;
+    }
+#endif
+    if (method == "GET" && (path == "/" || path == "/advanced")) {
       client.println("HTTP/1.0 200 OK");
       client.println("Content-Type: text/html");
       client.println();
@@ -157,7 +184,7 @@ struct ClockwiseWebServer
       {
         if (!value.length() || value.length() > 3 || strspn(value.c_str(), "0123456789") != value.length() || value.toInt() > 100)
           client.print("HTTP/1.0 400 Bad Request\r\n\r\n");
-        else if (!params->saveSpeakerVolume(value.toInt()) || !WaveShareAlarmAudio::applySpeakerVolume(params->speakerVolume))
+        else if (!WaveShareAlarmAudio::saveVoiceVolume(value.toInt()))
           client.print("HTTP/1.0 500 Internal Server Error\r\n\r\n");
         else
           client.print("HTTP/1.0 204 No Content\r\n\r\n");
@@ -207,6 +234,166 @@ struct ClockwiseWebServer
     }
   }
 
+#ifdef CW_FACTORY_WAKE
+  void miniTimeState(WiFiClient& client)
+  {
+    const auto* params = ClockwiseParams::getInstance();
+    StaticJsonDocument<768> doc;
+#ifdef CW_CANVAS_THEME_RELOAD
+    doc["theme"] = CWThemeSwitch::instance().current();
+    doc["themeName"] = CWThemeSwitch::instance().currentLabel();
+    doc["previousTheme"] = CWThemeSwitch::instance().last();
+#else
+    doc["theme"] = params->canvasFile;
+#endif
+    doc["brightness"] = (params->displayBright * 100 + 127) / 255;
+    doc["volume"] = params->speakerVolume;
+    doc["voice"] = voiceConnected && voiceConnected();
+    doc["themeManager"] = params->themeManager;
+    auto night = doc.createNestedObject("night");
+    night["enabled"] = params->night.enabled;
+    night["start"] = params->night.start;
+    night["end"] = params->night.end;
+    night["brightness"] = (params->night.brightness * 100 + 127) / 255;
+    night["active"] = params->nightActive;
+    uint8_t weekday = 0;
+    uint16_t minute = 0;
+    const uint32_t date = alarmWebClock ? alarmWebClock->getAlarmTime(weekday, minute) : 0;
+    doc["timeValid"] = date != 0;
+    uint32_t nextDate = 0;
+    uint16_t nextMinute = 0;
+    for (uint8_t slot = 0; slot < CWAlarm::count; ++slot)
+    {
+      const auto& alarm = CWAlarm::instance().get(slot);
+      const uint32_t day = alarm.nextDate(date, weekday, minute);
+      if (day && (!nextDate || day < nextDate || (day == nextDate && alarm.minute < nextMinute)))
+      {
+        nextDate = day;
+        nextMinute = alarm.minute;
+      }
+    }
+    const auto remaining = CWAlarm::instance().snoozeRemaining(millis());
+    if (date && remaining)
+    {
+      const uint32_t snoozeMinute = (alarmWebClock->getLocalSeconds() + (remaining + 999) / 1000) / 60;
+      const uint32_t snoozeDate = snoozeMinute >= 1440 ? alarmNextDate(date) : date;
+      if (!nextDate || snoozeDate < nextDate || (snoozeDate == nextDate && snoozeMinute % 1440 <= nextMinute))
+      {
+        nextDate = snoozeDate;
+        nextMinute = snoozeMinute % 1440;
+        doc["nextIsSnooze"] = true;
+      }
+    }
+    doc["nextDate"] = nextDate;
+    doc["nextMinute"] = nextMinute;
+    clockwiseHttpJson(client, "200 OK", doc, false);
+  }
+
+  void miniTimeRequest(WiFiClient& client, const String& method, const String& body)
+  {
+    if (method == "GET")
+    {
+      miniTimeState(client);
+      return;
+    }
+    StaticJsonDocument<420> doc;
+    if (method != "POST" || deserializeJson(doc, body) || doc.size() != 1)
+    {
+      alarmHttpStatus(client, "400 Bad Request", false);
+      return;
+    }
+    auto* params = ClockwiseParams::getInstance();
+    bool valid = true;
+    bool saved = false;
+    if (doc["brightness"].is<uint8_t>() && doc["brightness"].as<uint8_t>() <= 100)
+    {
+      const uint8_t level = (doc["brightness"].as<uint8_t>() * 255 + 50) / 100;
+      saved = params->saveDisplayBrightness(level);
+    }
+    else if (doc["volume"].is<uint8_t>() && doc["volume"].as<uint8_t>() <= 100)
+      saved = WaveShareAlarmAudio::saveVoiceVolume(doc["volume"].as<uint8_t>());
+    else if (doc["night"].is<JsonObject>())
+    {
+      const auto night = doc["night"];
+      CWNightSchedule schedule;
+      schedule.enabled = night["enabled"] | false;
+      schedule.start = night["start"] | uint16_t(1440);
+      schedule.end = night["end"] | uint16_t(1440);
+      const uint8_t percent = night["brightness"] | uint8_t(0);
+      schedule.brightness = (percent * 255 + 50) / 100;
+      valid = percent <= 100 && night["enabled"].is<bool>() && schedule.valid();
+      if (valid && (saved = params->saveNight(schedule)))
+      {
+        uint8_t weekday = 0;
+        uint16_t minute = 0;
+        params->nightActive = alarmWebClock && alarmWebClock->getAlarmTime(weekday, minute) && schedule.active(minute);
+      }
+    }
+    else if (doc["themeManager"].is<const char*>())
+    {
+      const String url = doc["themeManager"].as<const char*>();
+      valid = url.length() <= 180 && (url.isEmpty() || ((url.startsWith("http://") || url.startsWith("https://")) &&
+          strpbrk(url.c_str(), "\\<> \"\r\n\t") == nullptr));
+      if (valid)
+        saved = params->saveThemeManager(url.c_str());
+    }
+    else
+      valid = false;
+    if (!valid || !saved)
+      alarmHttpStatus(client, valid ? "500 Internal Server Error" : "400 Bad Request", false);
+    else
+    {
+      if (applyDisplayLevel && (doc.containsKey("brightness") || doc.containsKey("night")))
+        applyDisplayLevel(params->displayBright);
+      miniTimeState(client);
+    }
+  }
+
+  void themeRequest(WiFiClient& client, const String& method, const String& key, const String& value, const String& body)
+  {
+#ifdef CW_CANVAS_THEME_RELOAD
+    auto& themes = CWThemeSwitch::instance();
+    StaticJsonDocument<160> response;
+    if (method == "GET" && key == "id" && value.length() && value.length() <= 10 &&
+        strspn(value.c_str(), "0123456789") == value.length())
+    {
+      const auto result = themes.result(strtoul(value.c_str(), nullptr, 10));
+      response["state"] = result == CWThemeSwitch::Result::Loading ? "loading" :
+          result == CWThemeSwitch::Result::Applied ? "applied" :
+          result == CWThemeSwitch::Result::Failed ? "failed" : "unknown";
+      response["theme"] = themes.current();
+      clockwiseHttpJson(client, "200 OK", response, false);
+      return;
+    }
+    if (method == "POST")
+    {
+      StaticJsonDocument<160> doc;
+      if (!deserializeJson(doc, body) && doc.size() == 1 && CWThemeSwitch::validId(doc["theme"] | ""))
+      {
+        uint8_t weekday = 0;
+        uint16_t minute = 0;
+        if (!alarmWebClock || !alarmWebClock->getAlarmTime(weekday, minute))
+        {
+          alarmHttpStatus(client, "503 Service Unavailable", false);
+          return;
+        }
+        const auto id = themes.request(doc["theme"].as<const char*>());
+        if (id)
+        {
+          response["id"] = id;
+          clockwiseHttpJson(client, "202 Accepted", response, false);
+        }
+        else
+          alarmHttpStatus(client, "409 Conflict", false);
+        return;
+      }
+    }
+    alarmHttpStatus(client, "400 Bad Request", false);
+#else
+    alarmHttpStatus(client, "404 Not Found", false);
+#endif
+  }
+#endif
 
 
   void readPin(WiFiClient client, String key, uint16_t pin) {
@@ -252,6 +439,12 @@ struct ClockwiseWebServer
     client.printf(HEADER_TEMPLATE_S, "CW_FW_VERSION", CW_FW_VERSION);
     client.printf(HEADER_TEMPLATE_S, "CW_FW_NAME", CW_FW_NAME);
     client.printf(HEADER_TEMPLATE_S, "CLOCKFACE_NAME", CLOCKFACE_NAME);
+#ifdef CW_S3_PROTOTYPE
+    client.printf(HEADER_TEMPLATE_D, "CW_WAVESHARE_S3", 1);
+#endif
+#if defined(CW_FACTORY_WAKE) && defined(CW_CANVAS_THEME_RELOAD)
+    client.printf(HEADER_TEMPLATE_D, "CW_THEME_RUNTIME", 1);
+#endif
     client.println();
   }
   

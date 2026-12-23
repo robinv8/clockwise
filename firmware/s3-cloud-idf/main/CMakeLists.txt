@@ -42,7 +42,7 @@ set_source_files_properties("${canvas}/Clockface.cpp" PROPERTIES COMPILE_OPTIONS
 set_source_files_properties("${libraries}/ezTime/src/ezTime.cpp" PROPERTIES COMPILE_OPTIONS -Wno-error=int-in-bool-context)
 set_source_files_properties("${libraries}/WiFiManager/WiFiManager.cpp" PROPERTIES COMPILE_OPTIONS -Wno-error=format)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
-    CW_FW_VERSION="1.4.4" CW_FW_NAME="CanvasFactoryWake" CW_S3_PROTOTYPE CW_CLOUD_VOICE
+    CW_FW_VERSION="${PROJECT_VER}" CW_FW_NAME="CanvasFactoryWake" CW_S3_PROTOTYPE CW_CLOUD_VOICE
     CW_FACTORY_WAKE CW_VOICE_DIRECT_CAPTURE CW_WIFI_DIAGNOSTICS BOARD_HAS_PSRAM
 )
 target_add_binary_data(${COMPONENT_LIB} "${voice_inputs}/srmodels.bin" BINARY)

@@ -46,6 +46,12 @@ public:
     fillRect(x, y, 1, h, color);
   }
 
+  void restoreClock()
+  {
+    mode = Mode::Clock;
+    panel.drawRGBBitmap(0, 0, clockPixels, width(), height());
+  }
+
   void update(Mode next, uint32_t now, uint8_t speechLevel, const uint8_t* musicLevels = nullptr)
   {
     const Mode previous = mode;
@@ -55,7 +61,7 @@ public:
       modeStarted = now;
       if (mode == Mode::Clock)
       {
-        panel.drawRGBBitmap(0, 0, clockPixels, width(), height());
+        restoreClock();
         return;
       }
       if (mode == Mode::Music)

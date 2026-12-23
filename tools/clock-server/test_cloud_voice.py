@@ -113,7 +113,7 @@ class CloudVoiceTests(unittest.TestCase):
             {"type": "stop"}, {"type": "clock_time_get"}, {"type": "finish"}, {"type": "follow_up"},
             {"type": "stop"}, {"type": "display", "action": "theme_get"},
             {"type": "display", "action": "theme_set", "theme": "stars"},
-            {"type": "finish"}, {"type": "stop"}, {"type": "session_end"},
+            {"type": "finish"}, {"type": "follow_up"}, {"type": "stop"}, {"type": "session_end"},
         ])
         self.assertEqual(session.history, [])
 
@@ -306,7 +306,7 @@ class CloudVoiceTests(unittest.TestCase):
             Path(directory, "stars.json").write_text('{"name":"星空"}', encoding="utf-8")
             self.assertEqual(cloud_voice.voice_themes({"CLOCK_THEME_DIR": directory,
                                                      "CLOCK_THEME_IDS": "stars, simple, ../outside"}),
-                             {"stars": "星空", "simple": "simple"})
+                         {"stars": "星空"})
 
     def test_theme_commands_use_catalog_names_without_the_model(self):
         themes = {"neon": "霓虹数字", "blocks": "我的世界风格",

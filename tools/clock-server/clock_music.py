@@ -38,7 +38,9 @@ def music_query(text):
     if re.sub(r"\s+", "", query).casefold() in {"音乐", "歌曲", "歌", "一首音乐", "一首歌",
                                                "nas里的音乐", "nas中的音乐", "nas音乐", "本地音乐"}:
         return ""
-    if query.endswith(("故事", "笑话", "新闻")):
+    if (re.search(r"故事|笑话|新闻", query) and not raw.startswith("《") or
+            re.fullmatch(r"(?:下(?:一)?首|换(?:一)?首)(?:歌|音乐)?", query) or
+            re.match(r"(?:大|低|小|高|轻|响)(?:一点|一些|点)", query)):
         return None
     if match[1] in ("听", "想听") and not (query.endswith(("的歌", "音乐", "歌曲")) or raw.startswith("《")):
         return None
@@ -93,7 +95,7 @@ def remember_track(title):
             pass
 
 
-def find_track(query):
+def find_track(query, *, exclude=None, broaden=False):
     directory = os.environ.get("CLOCKWISE_MUSIC_DIR")
     if not directory:
         return None
@@ -108,17 +110,21 @@ def find_track(query):
         except (OSError, ValueError, TypeError):
             pass
     matches = []
+    library = []
     for folder, _, files in os.walk(root):
         for name in files:
             path = Path(folder, name)
-            if name.startswith(".") or path.suffix.lower() not in FORMATS or path.is_symlink():
+            if (name.startswith(".") or path.suffix.lower() not in FORMATS or path == exclude
+                    or path.is_symlink() or not path.is_file()):
                 continue
             relative = path.relative_to(root).as_posix()
             artists = index.get(relative, [])
             if not needle or needle in _key(relative) or any(needle == _key(artist) for artist in artists):
-                if path.is_file():
-                    matches.append(path)
-    return random.choice(matches) if matches else None
+                matches.append(path)
+            elif broaden:
+                library.append(path)
+    choices = matches or library
+    return random.choice(choices) if choices else None
 
 
 def _verified_track(track):

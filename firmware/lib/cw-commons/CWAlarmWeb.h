@@ -2,6 +2,9 @@
 
 #include <WiFi.h>
 #include "CWAlarm.h"
+#include "CWDateTime.h"
+
+static CWDateTime* alarmWebClock = nullptr;
 
 static const char ALARM_PAGE[] PROGMEM = R"html(
 <!doctype html>
@@ -12,7 +15,7 @@ static const char ALARM_PAGE[] PROGMEM = R"html(
 <style>
 body{font:1rem system-ui;margin:2rem auto;padding:0 1rem;max-width:42rem}
 fieldset{margin:1rem 0;padding:1rem;border:1px solid #aaa;border-radius:.5rem}
-label{display:block;margin:.55rem 0}button,input,select{font:inherit}p{min-height:1.4em}
+label{display:block;margin:.55rem 0}button,input,select{font:inherit;min-height:2.5rem}p{min-height:1.4em}
 </style>
 <a href="/">返回设备设置</a>
 <h1>闹钟</h1>
@@ -42,6 +45,8 @@ async function load() {
   if (!response.ok) throw Error();
   const state = await response.json();
   statusLine.textContent = state.available ? '' : '这个固件没有启用扬声器输出。';
+  alarms.replaceChildren();
+  if (!state.date) statusLine.textContent = '时钟尚未校时，暂时无法确认新的闹钟。';
   state.alarms.forEach((alarm, slot) => {
     const form = template.content.firstElementChild.cloneNode(true);
     form.querySelector('legend').textContent = '闹钟 ' + (slot + 1);
@@ -50,9 +55,9 @@ async function load() {
     fields.time.value = pad(Math.floor(alarm.minute / 60)) + ':' + pad(alarm.minute % 60);
     fields.repeat.value = alarm.repeat;
     fields.seconds.value = alarm.seconds;
-    if (alarm.enabled && alarm.firstDate) {
-      const date = String(alarm.firstDate);
-      form.querySelector('legend').textContent += ' · ' + date.slice(0, 4) + '-' +
+    if (alarm.enabled && alarm.nextDate) {
+      const date = String(alarm.nextDate);
+      form.querySelector('legend').textContent += ' · 下次 ' + date.slice(0, 4) + '-' +
         date.slice(4, 6) + '-' + date.slice(6);
     }
     form.querySelector('fieldset').disabled = !state.available;
@@ -65,16 +70,18 @@ async function load() {
         const result = await fetch('/api/alarms', {
           method: 'POST', headers: {'Content-Type': 'application/json', 'X-Clockwise-Alarm': '1'},
           body: JSON.stringify({
-            slot, enabled: fields.enabled.checked, minute: hours * 60 + minutes,
+            slot, revision: alarm.revision, enabled: fields.enabled.checked, minute: hours * 60 + minutes,
             repeat: Number(fields.repeat.value), seconds: Number(fields.seconds.value),
-            firstDate: Number(fields.repeat.value) === 0 && hours * 60 + minutes === alarm.minute
-              ? alarm.firstDate : 0
+            firstDate: Number(fields.repeat.value) === 0 && alarm.enabled ? alarm.firstDate : 0
           })
         });
-        if (!result.ok) throw Error();
+        if (result.status === 409) throw Error('这条闹钟有变化或时间不可用。页面将重新读取。');
+        if (!result.ok) throw Error('保存失败，请重试。');
+        await load();
         statusLine.textContent = '已保存闹钟 ' + (slot + 1);
-      } catch {
-        statusLine.textContent = '保存失败，请重试。';
+      } catch (error) {
+        if (error.message.includes('重新读取')) await load().catch(() => {});
+        statusLine.textContent = error.message || '保存失败，请重试。';
       } finally {
         button.disabled = false;
       }
@@ -93,35 +100,35 @@ inline void alarmHttpStatus(WiFiClient& client, const char* status, bool keepAli
       status, keepAlive ? "keep-alive" : "close");
 }
 
+inline void clockwiseHttpJson(WiFiClient& client, const char* status, const JsonDocument& doc, bool keepAlive)
+{
+  String body;
+  serializeJson(doc, body);
+  client.printf("HTTP/1.1 %s\r\nContent-Type: application/json\r\n"
+      "Cache-Control: no-store\r\nContent-Length: %u\r\nConnection: %s\r\n\r\n",
+      status, static_cast<unsigned>(body.length()), keepAlive ? "keep-alive" : "close");
+  client.print(body);
+}
+
 inline void alarmHttpGet(WiFiClient& client, bool keepAlive)
 {
-  StaticJsonDocument<512> doc;
+  StaticJsonDocument<1024> doc;
   const auto& service = CWAlarm::instance();
+  uint8_t weekday = 0;
+  uint16_t minute = 0;
+  const uint32_t date = alarmWebClock ? alarmWebClock->getAlarmTime(weekday, minute) : 0;
   doc["available"] = service.available();
-  auto list = doc.createNestedArray("alarms");
-  for (uint8_t index = 0; index < CWAlarm::count; ++index)
-  {
-    const auto& alarm = service.get(index);
-    auto item = list.createNestedObject();
-    item["minute"] = alarm.minute;
-    item["seconds"] = alarm.seconds;
-    item["repeat"] = static_cast<uint8_t>(alarm.repeat);
-    item["enabled"] = alarm.enabled != 0;
-    item["firstDate"] = alarm.firstDate;
-  }
-  client.printf("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-      "Cache-Control: no-store\r\nContent-Length: %u\r\nConnection: %s\r\n\r\n",
-      static_cast<unsigned>(measureJson(doc)), keepAlive ? "keep-alive" : "close");
-  serializeJson(doc, client);
+  doc["date"] = date;
+  doc["minute"] = minute;
+  service.writeSlots(doc.createNestedArray("alarms"), date, weekday, minute);
+  clockwiseHttpJson(client, "200 OK", doc, keepAlive);
 }
 
 inline void alarmHttpSave(WiFiClient& client, const String& body, bool keepAlive)
 {
   StaticJsonDocument<256> doc;
   if (deserializeJson(doc, body) || !doc["slot"].is<uint8_t>() ||
-      !doc["enabled"].is<bool>() || !doc["minute"].is<uint16_t>() ||
-      !doc["seconds"].is<uint8_t>() || !doc["repeat"].is<uint8_t>() ||
-      (!doc["firstDate"].isNull() && !doc["firstDate"].is<uint32_t>()))
+      (!doc["revision"].isNull() && !doc["revision"].is<uint32_t>()))
   {
     alarmHttpStatus(client, "400 Bad Request", keepAlive);
     return;
@@ -135,19 +142,17 @@ inline void alarmHttpSave(WiFiClient& client, const String& body, bool keepAlive
 
   auto& service = CWAlarm::instance();
   AlarmSchedule alarm = service.get(slot);
-  const uint32_t date = doc["firstDate"] | 0UL;
-  const uint16_t minute = doc["minute"];
-  if (alarm.minute != minute || alarm.firstDate != date)
-    alarm.lastDate = 0;
-  alarm.minute = minute;
-  alarm.firstDate = date;
-  alarm.seconds = doc["seconds"];
-  alarm.repeat = static_cast<AlarmRepeat>(doc["repeat"].as<uint8_t>());
-  alarm.enabled = doc["enabled"].as<bool>();
-  if (!alarm.valid())
+  const auto revision = doc["revision"];
+  const bool conflict = !revision.isNull() && revision.as<uint32_t>() != alarm.revision();
+  uint8_t weekday = 0;
+  uint16_t minute = 0;
+  const uint32_t date = alarmWebClock ? alarmWebClock->getAlarmTime(weekday, minute) : 0;
+  if (!service.readEdit(doc.as<JsonObjectConst>(), alarm))
     alarmHttpStatus(client, "400 Bad Request", keepAlive);
   else if (!service.available())
     alarmHttpStatus(client, "503 Service Unavailable", keepAlive);
+  else if (conflict || (alarm.enabled && !alarm.nextDate(date, weekday, minute)))
+    alarmHttpStatus(client, "409 Conflict", keepAlive);
   else if (!service.save(slot, alarm))
     alarmHttpStatus(client, "500 Internal Server Error", keepAlive);
   else

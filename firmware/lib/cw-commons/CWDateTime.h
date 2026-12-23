@@ -12,8 +12,13 @@ private:
   String retryTimeZone;
   uint32_t nextTimezoneLookupMillis = 0;
   bool timezoneLookupPending = false;
+  bool configured = false;
+
+  bool hasLocalTime();
+  time_t localTime();
 
 public:
+  static bool hasValidSystemTime();
   void begin(const char *timeZone, bool use24format, const char *ntpServer, const char *posixTZ);
   void update();
   uint32_t getAlarmTime(uint8_t& weekday, uint16_t& minute);
